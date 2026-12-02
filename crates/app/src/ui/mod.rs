@@ -14,6 +14,7 @@ pub mod smooth_scroll;
 mod subscriptions;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod sudo_prompt;
+pub mod toast;
 pub mod widgets;
 
 use boxpilot_core::CoreStatus;
@@ -403,10 +404,7 @@ fn grant_core_privilege(apply: Option<fn(&mut Settings)>, cx: &mut App) {
             Err(e) => {
                 if let Some(handle) = window {
                     let _ = handle.update(cx, |_, window, cx| {
-                        window.push_notification(
-                            gpui_kit::component::notification::Notification::warning(format!("{e:#}")),
-                            cx,
-                        )
+                        toast::warning(format!("{e:#}"), window, cx);
                     });
                 }
             }
@@ -444,10 +442,7 @@ fn restart_elevated(apply: fn(&mut Settings), cx: &mut App) {
                 engine.start();
                 if let Some(handle) = AppState::global(cx).read(cx).window {
                     let _ = handle.update(cx, |_, window, cx| {
-                        window.push_notification(
-                            gpui_kit::component::notification::Notification::warning(format!("{e:#}")),
-                            cx,
-                        )
+                        toast::warning(format!("{e:#}"), window, cx);
                     });
                 }
             }
@@ -475,6 +470,7 @@ pub struct MainView {
     connections: Entity<connections::ConnectionsPage>,
     logs: Entity<logs::LogsPage>,
     settings: Entity<settings::SettingsPage>,
+    toasts: Entity<toast::ToastHost>,
     /// Scroll handles per page (reset to top on page switch).
     scroll: Vec<ScrollHandle>,
     last_page: Page,
@@ -526,6 +522,8 @@ impl MainView {
                 }
             }),
         ];
+        let toasts = cx.new(|_| toast::ToastHost::new());
+        toast::ToastHost::register_global(&toasts, cx);
         Self {
             dashboard: cx.new(|cx| dashboard::DashboardPage::new(window, cx)),
             proxies: cx.new(|cx| proxies::ProxiesPage::new(window, cx)),
@@ -534,6 +532,7 @@ impl MainView {
             connections: cx.new(|cx| connections::ConnectionsPage::new(window, cx)),
             logs: cx.new(|cx| logs::LogsPage::new(window, cx)),
             settings: cx.new(|cx| settings::SettingsPage::new(window, cx)),
+            toasts,
             scroll: Page::ALL.iter().map(|_| ScrollHandle::new()).collect(),
             last_page: Page::Dashboard,
             state,
@@ -864,6 +863,7 @@ impl Render for MainView {
         let fallbacks = layout::font_fallbacks(lang, cx);
         let content =
             h_flex()
+                .relative()
                 .size_full()
                 .when_some(fallbacks, |mut d, fb| {
                     d.text_style().font_fallbacks = Some(fb);
@@ -895,7 +895,8 @@ impl Render for MainView {
                                 })
                                 .child(body),
                         ),
-                );
+                )
+                .child(gpui_kit::deferred(self.toasts.clone()).with_priority(100));
         // Linux: gpui-kit's Root already frames the window (border, shadow
         // margin, resize edges). A second frame here would fight it over the
         // client inset, each frame, and the window would redraw without end.

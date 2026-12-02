@@ -7,8 +7,6 @@ use std::sync::Arc;
 use boxpilot_core::clash_api::Traffic;
 use boxpilot_core::model::Language;
 use boxpilot_core::{CoreStatus, Engine, Event, Msg, NoticeKind};
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{AnyWindowHandle, App, Context, Entity, Global};
 
 use crate::t;
@@ -172,13 +170,15 @@ impl AppState {
         if let Some(window) = self.window {
             for (kind, msg) in notices {
                 let text = notice_text(&msg);
-                let note = match kind {
-                    NoticeKind::Info => Notification::info(text),
-                    NoticeKind::Success => Notification::success(text),
-                    NoticeKind::Warning => Notification::warning(text),
-                    NoticeKind::Error => Notification::error(text),
+                let toast_kind = match kind {
+                    NoticeKind::Info => crate::ui::toast::ToastKind::Info,
+                    NoticeKind::Success => crate::ui::toast::ToastKind::Success,
+                    NoticeKind::Warning => crate::ui::toast::ToastKind::Warning,
+                    NoticeKind::Error => crate::ui::toast::ToastKind::Error,
                 };
-                let _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
+                let _ = window.update(cx, |_, window, cx| {
+                    crate::ui::toast::show(toast_kind, text, window, cx);
+                });
             }
         }
         cx.notify();

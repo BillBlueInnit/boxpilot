@@ -10,7 +10,6 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, SharedString, Window, div};
@@ -32,7 +31,7 @@ pub fn is_node_links(text: &str) -> bool {
 pub fn copy_links(nodes: &[Node], window: &mut Window, cx: &mut App) {
     let (text, skipped) = share_links(nodes);
     if text.is_empty() {
-        window.push_notification(Notification::error(t!("share.none")), cx);
+        super::toast::error(t!("share.none"), window, cx);
         return;
     }
     cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -41,7 +40,7 @@ pub fn copy_links(nodes: &[Node], window: &mut Window, cx: &mut App) {
     if !skipped.is_empty() {
         msg.push_str(&t!("share.skipped", skipped.len()));
     }
-    window.push_notification(msg, cx);
+    super::toast::info(msg, window, cx);
 }
 
 /// Copies one link, or reports why the node has none.
@@ -49,9 +48,9 @@ pub fn copy_link(link: Result<String, String>, window: &mut Window, cx: &mut App
     match link {
         Ok(link) => {
             cx.write_to_clipboard(ClipboardItem::new_string(link));
-            window.push_notification(t!("share.copied"), cx);
+            super::toast::info(t!("share.copied"), window, cx);
         }
-        Err(e) => window.push_notification(Notification::error(format!("{}: {e}", t!("share.failed"))), cx),
+        Err(e) => super::toast::error(format!("{}: {e}", t!("share.failed")), window, cx),
     }
 }
 
@@ -199,7 +198,7 @@ impl AddNode {
                 if !skipped.is_empty() {
                     msg.push_str(&t!("share.skipped", skipped.len()));
                 }
-                window.push_notification(Notification::success(msg), cx);
+                super::toast::success(msg, window, cx);
                 true
             }
             Err(e) => {

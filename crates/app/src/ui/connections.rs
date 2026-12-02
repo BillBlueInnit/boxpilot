@@ -9,8 +9,7 @@ use boxpilot_core::rules::base_domain;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -303,9 +302,9 @@ fn cell_text(r: &Row, index: usize) -> String {
 /// Adds a rule to `CustomRule.list` and says what happened.
 fn add_rule(engine: &Arc<Engine>, rule: &str, window: &mut Window, cx: &mut App) {
     match engine.add_custom_rule(rule) {
-        Ok(true) => window.push_notification(Notification::success(t!("conn.rule_added", rule)), cx),
-        Ok(false) => window.push_notification(t!("conn.rule_exists"), cx),
-        Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+        Ok(true) => super::toast::success(t!("conn.rule_added", rule), window, cx),
+        Ok(false) => super::toast::info(t!("conn.rule_exists"), window, cx),
+        Err(e) => super::toast::error(format!("{e:#}"), window, cx),
     }
 }
 
@@ -384,7 +383,7 @@ fn connection_menu(
     menu.separator()
         .item(PopupMenuItem::new(t!("conn.copy_address")).on_click(move |_, window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(target.clone()));
-            window.push_notification(t!("conn.copied"), cx);
+            super::toast::info(t!("conn.copied"), window, cx);
         }))
         .item(PopupMenuItem::new(t!("conn.close")).on_click(move |_, _, _| {
             let (api, id) = (e_close.api(), id.clone());

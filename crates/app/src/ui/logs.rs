@@ -5,7 +5,7 @@ use boxpilot_core::process::{LogLevel, LogLine};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::component::Selectable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -37,7 +37,7 @@ fn same_line(a: &LogLine, b: &LogLine) -> bool {
 
 fn copy_line(l: &LogLine, window: &mut Window, cx: &mut gpui_kit::App) {
     cx.write_to_clipboard(ClipboardItem::new_string(format!("{} {} {}", l.clock(), l.level.label(), l.message)));
-    window.push_notification(t!("logs.copied"), cx);
+    super::toast::info(t!("logs.copied"), window, cx);
 }
 
 impl LogsPage {

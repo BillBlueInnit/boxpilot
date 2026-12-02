@@ -3,7 +3,6 @@ use boxpilot_core::model::{Accent, Backdrop, GpuPreference, Language, Settings, 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClipboardItem, Context, Entity, Focusable as _, FontWeight, SharedString, Subscription, Window, div};
@@ -156,7 +155,7 @@ impl SettingsPage {
         match (field.set)(&mut next, &value) {
             Ok(()) => engine.update_settings(move |s| *s = next),
             Err(msg) => {
-                window.push_notification(Notification::error(msg), cx);
+                super::toast::error(msg, window, cx);
                 let old = (field.get)(&current);
                 field.input.update(cx, |i, cx| i.set_value(old, window, cx));
             }
@@ -831,7 +830,7 @@ impl Render for SettingsPage {
                         .on_click(move |_, window, cx| {
                             let json = serde_json::to_string_pretty(&export_engine.preview_config()).unwrap_or_default();
                             cx.write_to_clipboard(ClipboardItem::new_string(json));
-                            window.push_notification(Notification::success(t!("set.config_copied")), cx);
+                            super::toast::success(t!("set.config_copied"), window, cx);
                         }),
                     cx,
                 ))

@@ -10,7 +10,6 @@ use gpui_kit::component::button::ButtonVariants as _;
 use super::widgets::btn;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClipboardItem, Context, Entity, FocusHandle, Focusable, SharedString, Subscription, WeakEntity, Window, div};
@@ -128,7 +127,7 @@ impl Render for SudoPrompt {
                                     .tooltip(t!("btn.copy_command"))
                                     .on_click(move |_, window, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(hint.clone()));
-                                        window.push_notification(Notification::success(t!("btn.copy_command")), cx);
+                                        super::toast::success(t!("btn.copy_command"), window, cx);
                                     }),
                             ),
                     ),

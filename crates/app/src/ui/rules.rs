@@ -16,7 +16,6 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -128,7 +127,7 @@ impl RulesPage {
                     return;
                 }
                 if !value.contains("{name}") {
-                    window.push_notification(Notification::error(t!("err.template")), cx);
+                    super::toast::error(t!("err.template"), window, cx);
                     let old = get(&engine.settings());
                     input.update(cx, |i, cx| i.set_value(old, window, cx));
                     return;
@@ -187,12 +186,12 @@ impl RulesPage {
             Ok(true) => {
                 self.quick_error = None;
                 self.quick_value.update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                window.push_notification(Notification::success(t!("rules.custom_added")), cx);
+                super::toast::success(t!("rules.custom_added"), window, cx);
                 cx.notify();
             }
             Ok(false) => {
                 self.quick_error = None;
-                window.push_notification(t!("rules.custom_exists"), cx);
+                super::toast::info(t!("rules.custom_exists"), window, cx);
             }
             Err(e) => {
                 self.quick_error = Some(format!("{e:#}"));
@@ -277,7 +276,7 @@ impl RulesPage {
                         confirm_apply_profile(profile, e, window, cx);
                     } else {
                         e.apply_rule_profile(profile);
-                        window.push_notification(Notification::success(t!("rules.profile_applied", title)), cx);
+                        super::toast::success(t!("rules.profile_applied", title), window, cx);
                     }
                 })
                 .child(
@@ -380,7 +379,7 @@ impl RulesPage {
                             .tooltip(t!("tip.edit_custom_file"))
                             .on_click(move |_, window, cx| match file_engine.custom_rules_file() {
                                 Ok(path) => crate::platform::open_in_text_editor(&path),
-                                Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+                                Err(e) => super::toast::error(format!("{e:#}"), window, cx),
                             }),
                     ),
             );
@@ -404,8 +403,8 @@ impl RulesPage {
                                 .on_click(move |_, window, cx| {
                                     let text = text_state.read(cx).value().to_string();
                                     match apply_engine.set_custom_rules(text) {
-                                        Ok(()) => window.push_notification(Notification::success(t!("rules.applied")), cx),
-                                        Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+                                        Ok(()) => super::toast::success(t!("rules.applied"), window, cx),
+                                        Err(e) => super::toast::error(format!("{e:#}"), window, cx),
                                     }
                                 }),
                         ),
@@ -579,10 +578,10 @@ impl RulesPage {
                     .on_drop::<DraggedRule>(move |dragged, window, cx| {
                         match e_drop_ungrouped.move_custom_rule_to_group(dragged.line_index, None) {
                             Ok(()) => {
-                                window.push_notification(Notification::success(t!("rules.moved_ungrouped")), cx);
+                                super::toast::success(t!("rules.moved_ungrouped"), window, cx);
                             }
                             Err(e) => {
-                                window.push_notification(Notification::error(format!("{e:#}")), cx);
+                                super::toast::error(format!("{e:#}"), window, cx);
                             }
                         }
                     })
@@ -738,13 +737,10 @@ impl RulesPage {
             .on_drop::<DraggedRule>(move |dragged, window, cx| {
                 match e_drop.move_custom_rule_to_group(dragged.line_index, Some(&id_drop)) {
                     Ok(()) => {
-                        window.push_notification(
-                            Notification::success(t!("rules.moved_to_group", g_name_drop)),
-                            cx,
-                        );
+                        super::toast::success(t!("rules.moved_to_group", g_name_drop), window, cx);
                     }
                     Err(e) => {
-                        window.push_notification(Notification::error(format!("{e:#}")), cx);
+                        super::toast::error(format!("{e:#}"), window, cx);
                     }
                 }
             })
@@ -1018,7 +1014,7 @@ impl RulesPage {
                                 if let Err(e) =
                                     e_tgt.update_custom_rule(line, k, &value_for_tgt, new_target, enabled_for_tgt)
                                 {
-                                    window.push_notification(Notification::error(format!("{e:#}")), cx);
+                                    super::toast::error(format!("{e:#}"), window, cx);
                                 }
                             },
                         ))
@@ -1299,8 +1295,9 @@ impl RulesPage {
                                             };
                                             crate::platform::open_in_text_editor(&path);
                                             e_file.watch_rule_provider_edits(&id_file, path, local);
-                                            window.push_notification(
+                                            super::toast::info(
                                                 if local { t!("rules.edit_local") } else { t!("rules.edit_cached") },
+                                                window,
                                                 cx,
                                             );
                                         }),
@@ -1705,7 +1702,7 @@ fn confirm_apply_profile(
                         .on_click(move |_, window, cx| {
                             engine.apply_rule_profile(profile);
                             window.close_dialog(cx);
-                            window.push_notification(Notification::success(t!("rules.profile_applied", title)), cx);
+                            super::toast::success(t!("rules.profile_applied", title), window, cx);
                         }),
                 ),
             )
@@ -2590,10 +2587,10 @@ fn open_acl_import(window: &mut Window, cx: &mut App) {
                                 let _ = handle.update(cx, |_, window, cx| match result {
                                     Ok(n) => {
                                         window.close_dialog(cx);
-                                        window.push_notification(Notification::success(t!("acl.imported", n)), cx);
+                                        super::toast::success(t!("acl.imported", n), window, cx);
                                     }
                                     Err(e) => {
-                                        window.push_notification(Notification::error(format!("{e:#}")), cx);
+                                        super::toast::error(format!("{e:#}"), window, cx);
                                     }
                                 });
                             })

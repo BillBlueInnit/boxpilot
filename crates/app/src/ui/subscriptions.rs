@@ -152,7 +152,7 @@ impl SubscriptionsPage {
                                         .tooltip(t!("tip.copy_url"))
                                         .on_click(move |_, window, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                                            window.push_notification(t!("subs.url_copied"), cx);
+                                            super::toast::info(t!("subs.url_copied"), window, cx);
                                         }),
                                 )
                                 .child(
@@ -358,7 +358,7 @@ impl Render for SubscriptionsPage {
                     } else if !text.is_empty() {
                         open_editor(None, Some(Prefill::Content(text)), window, cx);
                     } else {
-                        window.push_notification(t!("subs.clipboard_empty"), cx);
+                        super::toast::info(t!("subs.clipboard_empty"), window, cx);
                     }
                 })
                 .into_any_element(),
