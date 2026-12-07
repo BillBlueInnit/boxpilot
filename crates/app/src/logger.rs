@@ -44,7 +44,14 @@ impl log::Log for FileLogger {
 }
 
 pub fn init(dir: &Path) {
-    let file = File::create(dir.join("boxpilot.log")).ok();
+    let mut options = File::options();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(dir.join("boxpilot.log")).ok();
     let logger = Box::leak(Box::new(FileLogger {
         file: Mutex::new(file),
     }));

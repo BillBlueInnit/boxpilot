@@ -496,7 +496,31 @@ pub const LOCAL_NODES_ID: &str = "local-nodes";
 /// Its group name in the config; the UI shows it translated.
 pub const LOCAL_NODES_NAME: &str = "Local nodes";
 
+/// Errors from older versions can still contain credential-bearing URLs.
+pub fn redact_urls(message: &str) -> std::borrow::Cow<'_, str> {
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)[a-z][a-z0-9+.-]*://[^\s]+").expect("URL pattern")
+    });
+    URL.replace_all(message, "[URL]")
+}
+
 impl Subscription {
+    /// A safe label for the list and diagnostics, without provider credentials.
+    pub fn source_host(&self) -> String {
+        reqwest::Url::parse(&self.url).ok().and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| "subscription".into())
+    }
+
+    pub fn display_name(&self) -> String {
+        if self.name.trim().is_empty() || self.name == self.url {
+            self.source_host()
+        } else if let Some(host) = reqwest::Url::parse(&self.name).ok().and_then(|url| url.host_str().map(str::to_owned)) {
+            host
+        } else {
+            self.name.clone()
+        }
+    }
+
     pub fn is_remote(&self) -> bool {
         !self.url.trim().is_empty()
     }
@@ -519,7 +543,7 @@ impl Subscription {
         let regular = last_update + interval;
         match (self.last_error.is_some(), self.last_attempt) {
             (true, Some(attempt)) if attempt > last_update => {
-                Some(regular.min(attempt + interval.min(900)))
+                Some(if regular > attempt { regular.min(attempt + interval.min(900)) } else { attempt + interval.min(900) })
             }
             _ => Some(regular),
         }

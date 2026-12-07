@@ -2,6 +2,7 @@
 //! management. Contains no UI code.
 
 pub mod clash_api;
+mod archive;
 pub mod config;
 pub mod convert;
 pub mod core_download;

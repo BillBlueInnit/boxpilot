@@ -126,7 +126,7 @@ impl RuleProvider {
         };
         let regular = last + self.interval_hours as i64 * 3600;
         match (self.last_error.is_some(), self.last_attempt) {
-            (true, Some(a)) if a > last => Some(regular.min(a + 1800)),
+            (true, Some(a)) if a > last => Some(if regular > a { regular.min(a + 1800) } else { a + 1800 }),
             _ => Some(regular),
         }
     }

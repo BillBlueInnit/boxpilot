@@ -125,11 +125,15 @@ fn command(core: &Path) -> Command {
 }
 
 pub async fn detect_version_full(core: &Path) -> Result<(CoreVersion, String)> {
-    let out = command(core)
+    let mut cmd = command(core);
+    cmd
         .arg("version")
-        .output()
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output())
         .await
+        .context("core version check timed out")?
         .with_context(|| format!("run {}", core.display()))?;
+    anyhow::ensure!(out.status.success(), "{} version exited with {}", core.display(), out.status);
     let text = String::from_utf8_lossy(&out.stdout);
     CoreVersion::parse_full(&text).with_context(|| format!("unrecognized version output: {text}"))
 }

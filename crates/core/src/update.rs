@@ -3,11 +3,14 @@
 //! Release assets are named `BoxPilot-<version>-<platform>.<zip|tar.gz>` (see
 //! `.github/workflows/release.yml`) and carry the `boxpilot` binary.
 
-use std::io::Read as _;
+use std::fs::File;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 pub const REPO: &str = "BillBlueInnit/boxpilot";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -17,6 +20,7 @@ pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
+    pub digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +91,7 @@ pub fn parse_release(body: &Value) -> Option<Release> {
                 name: name.to_string(),
                 url: a.get("browser_download_url")?.as_str()?.to_string(),
                 size: a.get("size").and_then(Value::as_u64).unwrap_or(0),
+                digest: a.get("digest").and_then(Value::as_str).map(str::to_owned),
             })
         })
     });
@@ -116,30 +121,22 @@ const BINARY: &str = if cfg!(windows) { "boxpilot.exe" } else { "boxpilot" };
 
 /// Pulls the app binary out of a release archive.
 pub fn extract_binary(archive: &[u8], name: &str) -> Result<Vec<u8>> {
-    let is_ours = |path: &str| path.rsplit(['/', '\\']).next() == Some(BINARY);
-    let mut out = Vec::new();
-    if name.ends_with(".zip") {
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).context("open zip")?;
-        for i in 0..zip.len() {
-            let mut f = zip.by_index(i)?;
-            if f.is_file() && is_ours(f.name()) {
-                f.read_to_end(&mut out)?;
-                return Ok(out);
-            }
-        }
-    } else {
-        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
-        for entry in tar.entries().context("open archive")? {
-            let mut entry = entry?;
-            if entry.header().entry_type().is_file() && is_ours(&entry.path()?.to_string_lossy()) {
-                entry.read_to_end(&mut out)?;
-                return Ok(out);
-            }
-        }
-    }
-    bail!("{BINARY} not found in {name}")
+    let dir = tempfile::tempdir()?;
+    crate::archive::extract(std::io::Cursor::new(archive), name, dir.path(), &[BINARY])?;
+    Ok(std::fs::read(dir.path().join(BINARY))?)
 }
 
+pub(crate) fn install_archive(file: File, name: &str, _version: &str) -> Result<PathBuf> {
+    let exe = current_exe()?;
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")) {
+        macos::install(&file, bundle, _version)?;
+        return Ok(exe);
+    }
+    let stage = tempfile::tempdir_in(exe.parent().context("missing application directory")?)?;
+    crate::archive::extract(file, name, stage.path(), &[BINARY])?;
+    install_staged(exe, stage.path().join(BINARY))
+}
 fn current_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("locate the running executable")?;
     // After an in-place update Windows may report the renamed original.
@@ -158,8 +155,18 @@ pub fn install(binary: &[u8]) -> Result<PathBuf> {
         bail!("downloaded binary is too small");
     }
     let exe = current_exe()?;
-    let new = exe.with_extension("new");
-    std::fs::write(&new, binary).with_context(|| format!("write {}", new.display()))?;
+    #[cfg(target_os = "macos")]
+    if exe.ancestors().any(|p| p.extension().is_some_and(|e| e == "app")) {
+        bail!("a complete release archive is required to update an app bundle");
+    }
+    let stage = tempfile::tempdir_in(exe.parent().context("missing application directory")?)?;
+    let new = stage.path().join(BINARY);
+    std::fs::write(&new, binary)?;
+    install_staged(exe, new)
+}
+
+fn install_staged(exe: PathBuf, new: PathBuf) -> Result<PathBuf> {
+    anyhow::ensure!(new.metadata()?.len() >= 1024, "downloaded binary is too small");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -179,12 +186,6 @@ pub fn install(binary: &[u8]) -> Result<PathBuf> {
     }
     #[cfg(not(windows))]
     std::fs::rename(&new, &exe).with_context(|| format!("replace {}", exe.display()))?;
-    // Inside BoxPilot.app the bundle's ad-hoc signature covers the binary;
-    // sign it again so macOS keeps opening the app.
-    #[cfg(target_os = "macos")]
-    if let Some(bundle) = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")) {
-        let _ = std::process::Command::new("codesign").args(["--force", "--deep", "--sign", "-"]).arg(bundle).output();
-    }
     Ok(exe)
 }
 
@@ -199,6 +200,13 @@ pub fn cleanup() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a packaged macOS application from CI"]
+    fn installs_packaged_bundle() {
+        macos::test_packaged_bundle();
+    }
 
     #[test]
     fn compares_versions() {

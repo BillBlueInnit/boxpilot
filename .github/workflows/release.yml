@@ -26,7 +26,43 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  verified:
+    name: Verify CI for the tagged commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.ci.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          # Main and the tag may be pushed together. Wait for the newest CI
+          # run of this workflow on this exact commit, including its Arch job.
+          for ((attempt=1; ; attempt++)); do
+            result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f branch=main -f head_sha="$commit" --jq \
+              '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0] | .conclusion // .status // "missing"')
+            case "$result" in
+              success) echo "commit=$commit" >> "$GITHUB_OUTPUT"; break ;;
+              missing) if (( attempt >= 6 )); then echo "::error::No main CI run for $commit"; exit 1; fi ;;
+              queued|in_progress|waiting|requested|pending) ;;
+              *) echo "::error::CI for $commit ended with $result"; exit 1 ;;
+            esac
+            sleep 30
+          done
+
   build:
+    needs: verified
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -39,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.verified.outputs.commit }}
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -122,13 +158,13 @@ jobs:
   # The Arch package, made from the Linux archive, and the pacman database:
   # the latest release is then a repository that `pacman -Syu` and yay follow.
   arch:
-    needs: build
+    needs: [verified, build]
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.verified.outputs.commit }}
 
       - uses: actions/download-artifact@v8
         with:
@@ -152,14 +188,26 @@ jobs:
 
   publish:
     needs: [build, arch]
-    # A failed Arch job leaves its files out instead of holding the release.
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+
+      - name: Check desktop packages and the Arch repository
+        run: |
+          version=${TAG#v}
+          assets=(
+            "BoxPilot-$version-windows-x64.zip"
+            "BoxPilot-$version-macos-arm64.tar.gz" "BoxPilot-$version-macos-arm64.dmg"
+            "BoxPilot-$version-linux-x64.tar.gz" "boxpilot_${version}-1_amd64.deb"
+            "boxpilot-$version-1.x86_64.rpm" "boxpilot-bin-$version-1-x86_64.pkg.tar.zst"
+            boxpilot-bin-x86_64.pkg.tar.zst boxpilot.db boxpilot.files
+          )
+          for asset in "${assets[@]}"; do
+            test -s "dist/$asset" || { echo "::error::Missing or empty release asset $asset"; exit 1; }
+          done
 
       - uses: softprops/action-gh-release@v3
         with:

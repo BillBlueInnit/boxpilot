@@ -65,12 +65,20 @@ jobs:
           app="$RUNNER_TEMP/BoxPilot.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp target/release/boxpilot "$app/Contents/MacOS/"
-          sed "s/@VERSION@/0.0.0/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          test -n "$version"
+          sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
           ./target/release/examples/icns "$app/Contents/Resources/BoxPilot.icns"
           sips -g pixelWidth -g pixelHeight "$app/Contents/Resources/BoxPilot.icns"
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
+
+      - name: Install the packaged macOS update
+        if: runner.os == 'macOS'
+        env:
+          BOXPILOT_TEST_BUNDLE: ${{ runner.temp }}/BoxPilot.app
+        run: cargo test -p boxpilot-core --locked update::tests::installs_packaged_bundle -- --ignored
 
       - name: Download the sing-box core
         shell: bash

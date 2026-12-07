@@ -1,6 +1,39 @@
 //! OS integration: system proxy, launch at login, elevation, child process lifetime.
 
 use anyhow::Result;
+pub(crate) mod proxy;
+
+#[cfg(any(target_os = "macos", test))]
+type ServiceDns = (String, Vec<String>);
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn dns_restore_plan(previous: &[ServiceDns], current: &[ServiceDns]) -> (Vec<ServiceDns>, Vec<String>) {
+    let mut restore = Vec::new();
+    let mut missing = Vec::new();
+    for service in previous {
+        match current.iter().find(|s| s.0 == service.0) {
+            Some((_, servers)) if servers.len() == 1 && servers[0] == crate::config::TUN_DNS && *servers != service.1 => {
+                restore.push(service.clone());
+            }
+            None => missing.push(service.0.clone()),
+            _ => {}
+        }
+    }
+    (restore, missing)
+}
+
+#[cfg(test)]
+#[test]
+fn dns_recovery_restores_only_services_still_using_tun() {
+    let previous: Vec<ServiceDns> = ["wifi", "ethernet", "dock"].map(|s| (s.into(), vec![])).into();
+    let current = vec![
+        ("wifi".into(), vec![crate::config::TUN_DNS.into()]),
+        ("ethernet".into(), vec!["1.1.1.1".into()]),
+    ];
+    let (restore, missing) = dns_restore_plan(&previous, &current);
+    assert_eq!(restore, previous[..1]);
+    assert_eq!(missing, ["dock"]);
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SysProxyState {
@@ -26,6 +59,8 @@ mod imp {
 
     const INTERNET_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    include!("sys/proxy_windows.rs");
 
     fn notify_wininet() {
         use windows_sys::Win32::Networking::WinInet::{
@@ -347,6 +382,11 @@ mod imp {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    #[cfg(target_os = "macos")]
+    include!("sys/proxy_macos.rs");
+    #[cfg(not(target_os = "macos"))]
+    include!("sys/proxy_linux.rs");
+
     fn run(cmd: &str, args: &[&str]) -> Result<String> {
         let out = Command::new(cmd).args(args).output().with_context(|| format!("run {cmd}"))?;
         if !out.status.success() {
@@ -502,13 +542,19 @@ mod imp {
     pub fn dns_settings() -> Result<Vec<(String, Vec<String>)>> {
         let mut out = Vec::new();
         for svc in network_services()? {
-            let text = run("networksetup", &["-getdnsservers", &svc]).unwrap_or_default();
-            let servers = text
-                .lines()
-                .map(str::trim)
-                .filter(|l| l.parse::<std::net::IpAddr>().is_ok())
-                .map(String::from)
-                .collect();
+            let text = run("networksetup", &["-getdnsservers", &svc])?;
+            let servers = if text.trim().starts_with("There aren't any DNS Servers set on ") {
+                Vec::new()
+            } else {
+                let mut servers = Vec::new();
+                for line in text.lines().map(str::trim) {
+                    line.split('%').next().unwrap_or("").parse::<std::net::IpAddr>()
+                        .with_context(|| format!("read DNS settings for {svc}: {line}"))?;
+                    servers.push(line.to_owned());
+                }
+                anyhow::ensure!(!servers.is_empty(), "missing DNS settings for {svc}");
+                servers
+            };
             out.push((svc, servers));
         }
         Ok(out)

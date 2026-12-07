@@ -301,18 +301,35 @@ impl ClashApi {
             .await?
             .error_for_status()?;
         let mut stream = resp.bytes_stream();
-        let mut buf = Vec::new();
+        let mut partial = Vec::new();
         while let Some(chunk) = stream.next().await {
-            buf.extend_from_slice(&chunk?);
-            while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = buf.drain(..=pos).collect();
-                if !on_line(&line) {
-                    return Ok(());
-                }
+            if !visit_lines(&chunk?, &mut partial, &mut on_line) {
+                break;
             }
         }
         Ok(())
     }
+}
+
+/// Borrows complete lines from the chunk and buffers only lines split across chunks.
+fn visit_lines(chunk: &[u8], partial: &mut Vec<u8>, on_line: &mut impl FnMut(&[u8]) -> bool) -> bool {
+    for part in chunk.split_inclusive(|&b| b == b'\n') {
+        if !part.ends_with(b"\n") {
+            partial.extend_from_slice(part);
+        } else if partial.is_empty() {
+            if !on_line(part) {
+                return false;
+            }
+        } else {
+            partial.extend_from_slice(part);
+            let keep_reading = on_line(partial);
+            partial.clear();
+            if !keep_reading {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// One line of `/logs`.
@@ -331,6 +348,33 @@ fn enc(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_lines_are_independent_of_chunk_boundaries() {
+        let mut partial = Vec::new();
+        let mut lines = Vec::new();
+        for chunk in [b"on".as_slice(), b"", b"e\r", b"\ntwo\n\nthree\nfour"] {
+            assert!(visit_lines(chunk, &mut partial, &mut |line| {
+                lines.push(line.to_vec());
+                true
+            }));
+        }
+        assert_eq!(lines, [b"one\r\n".as_slice(), b"two\n", b"\n", b"three\n"]);
+        assert_eq!(partial, b"four");
+    }
+
+    #[test]
+    fn stream_callback_can_stop_mid_chunk() {
+        for prefix in [b"".as_slice(), b"partial "] {
+            let mut partial = prefix.to_vec();
+            let mut calls = 0;
+            assert!(!visit_lines(b"line\nunused\n", &mut partial, &mut |_| {
+                calls += 1;
+                false
+            }));
+            assert_eq!(calls, 1);
+        }
+    }
 
     fn conn_with(process_path: &str, process: &str) -> Connection {
         Connection {

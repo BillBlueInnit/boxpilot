@@ -2378,8 +2378,10 @@ impl RuleEditor {
         p.target = self.targets[self.target].clone();
         p.own_group = self.own_group && p.can_own_group();
         p.interval_hours = hours;
-        engine.save_rule_provider(p);
-        true
+        match engine.try_save_rule_provider(p) {
+            Ok(_) => true,
+            Err(e) => self.fail(format!("{e:#}"), cx),
+        }
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {

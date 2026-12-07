@@ -257,7 +257,6 @@ struct State {
     core_version_full: Option<String>,
     latest_release: Option<Release>,
     download: CoreDownloadState,
-    sysproxy_applied: bool,
     updating: HashSet<String>,
     delays: HashMap<String, Option<u32>>,
     testing: HashSet<String>,
@@ -338,8 +337,14 @@ pub struct Engine {
     rt: Handle,
     store: Store,
     state: Mutex<State>,
+    /// Serializes subscription edits/deletes with the commit of a completed download.
+    subscription_commit: Mutex<()>,
+    /// Snapshots are taken in disk commit order, without holding state during filesystem I/O.
+    list_save: Mutex<()>,
     tx: mpsc::UnboundedSender<Event>,
     proc: tokio::sync::Mutex<Option<Running>>,
+    core_install: tokio::sync::Mutex<()>,
+    settings_commit: Mutex<()>,
     generation: AtomicU64,
     /// Generation of the currently running core, 0 when stopped.
     active: AtomicU64,
@@ -418,6 +423,8 @@ impl Engine {
         let engine = Arc::new(Self {
             rt,
             store,
+            subscription_commit: Mutex::new(()),
+            list_save: Mutex::new(()),
             state: Mutex::new(State {
                 settings,
                 subs,
@@ -427,7 +434,6 @@ impl Engine {
                 core_version_full: None,
                 latest_release: None,
                 download: CoreDownloadState::Idle,
-                sysproxy_applied: false,
                 updating: HashSet::new(),
                 delays: HashMap::new(),
                 testing: HashSet::new(),
@@ -451,6 +457,8 @@ impl Engine {
             }),
             tx,
             proc: tokio::sync::Mutex::new(None),
+            core_install: tokio::sync::Mutex::new(()),
+            settings_commit: Mutex::new(()),
             geo_lock: tokio::sync::Mutex::new(()),
             probe_pool: ProbePool::new(crate::config::PROBE_SLOTS),
             speed_cancel: Arc::new(AtomicBool::new(false)),
@@ -698,6 +706,7 @@ impl Engine {
 
     fn log_app(&self, level: LogLevel, msg: impl Into<String>) {
         let msg = msg.into();
+        let msg = crate::model::redact_urls(&msg);
         match level {
             LogLevel::Error => log::error!("{msg}"),
             LogLevel::Warn => log::warn!("{msg}"),
@@ -711,6 +720,7 @@ impl Engine {
     }
 
     fn save_subs(&self) {
+        let _save = self.list_save.lock().unwrap();
         let subs = self.with(|s| s.subs.clone());
         if let Err(e) = self.store.save_subscriptions(&subs) {
             self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
@@ -783,16 +793,12 @@ impl Engine {
             sys::kill_stale_core(pid);
             let _ = std::fs::remove_file(self.pid_file());
         }
+        if let Err(err) = core_download::transaction::recover(&self.paths().core_dir, |old| self.restore_core_selection(old)) {
+            self.log_app(LogLevel::Error, format!("could not recover previous core: {err:#}"));
+        }
         // A marker means we set the system proxy and did not get to restore it
         // (crash or power loss). Only then is it safe to clear it.
-        let marker = self.sysproxy_marker();
-        if let Ok(server) = std::fs::read_to_string(&marker) {
-            let state = sys::system_proxy_state();
-            if state.enabled && state.server == server.trim() {
-                let _ = sys::clear_system_proxy();
-            }
-            let _ = std::fs::remove_file(&marker);
-        }
+        self.clear_sysproxy();
         // Likewise the DNS settings TUN took over on macOS.
         self.restore_dns();
     }
@@ -856,7 +862,19 @@ impl Engine {
             remove(paths.rules_dir());
         }
         if scope.caches {
-            remove(paths.run_dir.clone());
+            if self.sysproxy_marker().exists() || self.dns_marker().exists() {
+                // Keep outstanding recovery records across a cache reset.
+                if let Ok(entries) = std::fs::read_dir(&paths.run_dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path != self.sysproxy_marker() && path != self.dns_marker() {
+                            remove(path);
+                        }
+                    }
+                }
+            } else {
+                remove(paths.run_dir.clone());
+            }
             remove(paths.root.join("geoip"));
         }
         log::info!("reset: {scope:?}");
@@ -892,18 +910,20 @@ impl Engine {
     }
 
     async fn start_locked(self: &Arc<Self>, slot: &mut Option<Running>) -> Result<()> {
+        self.start_with_core(slot, None).await
+    }
+
+    async fn start_with_core(self: &Arc<Self>, slot: &mut Option<Running>, candidate: Option<(&Path, CoreVersion)>) -> Result<()> {
         if slot.is_some() {
             return Ok(());
         }
         self.set_status(CoreStatus::Starting);
-        match self.launch(slot).await {
+        match self.launch(slot, candidate).await {
             Ok(()) => Ok(()),
             Err(e) => {
                 let msg = format!("{e:#}");
                 self.log_app(LogLevel::Error, format!("start failed: {msg}"));
-                if self.with(|s| s.sysproxy_applied) {
-                    self.clear_sysproxy();
-                }
+                self.clear_sysproxy();
                 self.restore_dns();
                 self.set_status(CoreStatus::Failed(msg.clone()));
                 Err(anyhow!(msg))
@@ -911,7 +931,7 @@ impl Engine {
         }
     }
 
-    async fn launch(self: &Arc<Self>, slot: &mut Option<Running>) -> Result<()> {
+    async fn launch(self: &Arc<Self>, slot: &mut Option<Running>, candidate: Option<(&Path, CoreVersion)>) -> Result<()> {
         let settings = self.settings();
         let (version, built, generation) = match self.host.clone() {
             Some(host) => {
@@ -938,11 +958,11 @@ impl Engine {
                 (version, built, generation)
             }
             None => {
-                let core = self.core_path();
+                let core = candidate.map(|(path, _)| path.to_owned()).unwrap_or_else(|| self.core_path());
                 if !core.is_file() {
                     bail!("{CORE_MISSING}");
                 }
-                let version = match self.core_version() {
+                let version = match candidate.map(|(_, v)| v).or_else(|| self.core_version()) {
                     Some(v) => v,
                     None => {
                         let (v, full) = process::detect_version_full(&core).await?;
@@ -960,7 +980,7 @@ impl Engine {
                         CoreVersion::MIN_SUPPORTED
                     );
                 }
-                if settings.tun_enabled && !self.tun_permitted() {
+                if settings.tun_enabled && !(sys::is_elevated() || sys::core_tun_privileged(&core)) {
                     bail!(TUN_NEEDS_ADMIN);
                 }
                 let built = self.prepare_config(&settings, version).await?;
@@ -1120,11 +1140,11 @@ impl Engine {
                         let resp = match client.get(&url).send().await.and_then(|r| r.error_for_status()) {
                             Ok(r) => r,
                             Err(e) => {
-                                log::warn!("rule-set {} via {}: {e}", spec.tag, route.label());
+                                log::warn!("rule-set {} via {}: {}", spec.tag, route.label(), e.without_url());
                                 continue;
                             }
                         };
-                        match resp.bytes().await {
+                        match fetch::bounded_body(resp, 64 * 1024 * 1024).await {
                             Ok(b) if !b.is_empty() => {
                                 let path = rule_set_file(&dir, &spec.tag);
                                 if crate::store::write_atomic(&path, &b).is_ok() {
@@ -1247,9 +1267,7 @@ impl Engine {
         }
         *slot = None;
         self.active.store(0, Ordering::SeqCst);
-        if self.with(|s| s.sysproxy_applied) {
-            self.clear_sysproxy();
-        }
+        self.clear_sysproxy();
         self.restore_dns();
         tokio::time::sleep(Duration::from_millis(200)).await;
         let msg = format!("sing-box exited unexpectedly ({code}). {}", self.last_core_error());
@@ -1280,13 +1298,15 @@ impl Engine {
     }
 
     async fn stop_locked(&self, slot: &mut Option<Running>, keep_sysproxy: bool) {
-        if let Some(r) = slot.take() {
+        if slot.is_some() {
             self.set_status(CoreStatus::Stopping);
+        }
+        if !keep_sysproxy {
+            self.clear_sysproxy();
+            self.restore_dns();
+        }
+        if let Some(r) = slot.take() {
             self.active.store(0, Ordering::SeqCst);
-            if !keep_sysproxy {
-                self.clear_sysproxy();
-                self.restore_dns();
-            }
             let (tx, rx) = oneshot::channel();
             if r.kill.send(tx).is_ok() {
                 let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
@@ -1469,12 +1489,8 @@ impl Engine {
         });
         if enabled && running {
             let server = format!("127.0.0.1:{port}");
-            match sys::set_system_proxy(&server, &bypass) {
-                Ok(()) => {
-                    let _ = std::fs::write(self.sysproxy_marker(), &server);
-                    self.with(|s| s.sysproxy_applied = true)
-                }
-                Err(e) => self.notice(NoticeKind::Error, Msg::new("notice.sysproxy_failed").arg(format!("{e:#}"))),
+            if let Err(e) = sys::proxy::apply(&self.sysproxy_marker(), &server, &bypass) {
+                self.notice(NoticeKind::Error, Msg::new("notice.sysproxy_failed").arg(format!("{e:#}")));
             }
         } else {
             self.clear_sysproxy();
@@ -1482,11 +1498,10 @@ impl Engine {
     }
 
     fn clear_sysproxy(&self) {
-        if self.with(|s| std::mem::take(&mut s.sysproxy_applied)) {
-            if let Err(e) = sys::clear_system_proxy() {
+        if self.host.is_none() {
+            if let Err(e) = sys::proxy::restore(&self.sysproxy_marker()) {
                 self.notice(NoticeKind::Error, Msg::new("notice.sysproxy_failed").arg(format!("{e:#}")));
             }
-            let _ = std::fs::remove_file(self.sysproxy_marker());
         }
     }
 
@@ -1532,7 +1547,7 @@ impl Engine {
                 .collect();
             let saved = serde_json::json!({ "services": previous, "upstream": upstream });
             // Saved before the change, so it can always be undone.
-            if let Err(e) = std::fs::write(&marker, saved.to_string()) {
+            if let Err(e) = crate::store::write_atomic(&marker, saved.to_string().as_bytes()) {
                 self.log_app(LogLevel::Warn, format!("TUN DNS: {e:#}"));
                 return;
             }
@@ -1541,7 +1556,7 @@ impl Engine {
             match sys::set_dns_settings(&tun) {
                 Ok(()) => self.log_app(LogLevel::Info, "DNS goes through TUN"),
                 Err(e) => {
-                    let _ = std::fs::remove_file(&marker);
+                    self.restore_dns();
                     self.notice(NoticeKind::Error, Msg::new("notice.tun_dns_failed").arg(format!("{e:#}")));
                 }
             }
@@ -1553,16 +1568,26 @@ impl Engine {
         #[cfg(target_os = "macos")]
         {
             let marker = self.dns_marker();
-            let Some(saved) = std::fs::read(&marker).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
-                return;
-            };
-            let previous: Vec<(String, Vec<String>)> =
-                serde_json::from_value(saved["services"].clone()).unwrap_or_default();
-            match sys::set_dns_settings(&previous) {
-                Ok(()) => {
-                    let _ = std::fs::remove_file(&marker);
-                    self.log_app(LogLevel::Info, "DNS settings restored");
+            let result = (|| -> Result<()> {
+                let bytes = match std::fs::read(&marker) {
+                    Ok(bytes) => bytes,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                    Err(e) => return Err(e.into()),
+                };
+                let saved: Value = serde_json::from_slice(&bytes)?;
+                let previous = serde_json::from_value::<Vec<(String, Vec<String>)>>(saved["services"].clone())?;
+                let now = sys::dns_settings()?;
+                let (restore, missing) = sys::dns_restore_plan(&previous, &now);
+                if !restore.is_empty() {
+                    sys::set_dns_settings(&restore)?;
                 }
+                anyhow::ensure!(missing.is_empty(), "DNS restoration pending for {}", missing.join(", "));
+                std::fs::remove_file(&marker)?;
+                self.log_app(LogLevel::Info, "DNS settings restored");
+                Ok(())
+            })();
+            match result {
+                Ok(()) => {}
                 Err(e) => self.notice(NoticeKind::Error, Msg::new("notice.tun_dns_failed").arg(format!("{e:#}"))),
             }
         }
@@ -1618,6 +1643,7 @@ impl Engine {
 
     /// Applies a settings change, persisting it and reloading only what is needed.
     pub fn update_settings(self: &Arc<Self>, f: impl FnOnce(&mut Settings)) {
+        let commit = self.settings_commit.lock().unwrap();
         let (old, new) = self.with(|s| {
             let old = s.settings.clone();
             f(&mut s.settings);
@@ -1629,6 +1655,7 @@ impl Engine {
         if let Err(e) = self.store.save_settings(&new) {
             self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
         }
+        drop(commit);
         self.emit(Event::Settings);
         if old.auto_strategy != new.auto_strategy
             || old.auto_region != new.auto_region
@@ -1686,22 +1713,15 @@ impl Engine {
         local_content: Option<String>,
     ) -> Result<String> {
         sub.id = new_id();
-        if let Some(content) = &local_content {
-            let nodes = self.process_content(&sub, content)?;
+        let content = local_content.map(|raw| -> Result<_> {
+            let nodes = self.process_content(&sub, &raw)?;
             sub.node_count = nodes.len();
             sub.last_update = Some(now_unix());
-            self.store.save_raw(&sub.id, content)?;
-            self.store.save_nodes(&sub.id, &nodes)?;
-            self.with(|s| s.nodes.insert(sub.id.clone(), nodes));
-        }
+            Ok((raw, nodes))
+        }).transpose()?;
         let id = sub.id.clone();
         let remote = sub.is_remote();
-        // Local nodes stay the last group.
-        self.with(|s| {
-            let at = s.subs.iter().position(Subscription::is_local_nodes).unwrap_or(s.subs.len());
-            s.subs.insert(at, sub);
-        });
-        self.save_subs();
+        self.commit_subscription(sub, content)?;
         if remote {
             self.update_subscription(&id);
         } else {
@@ -1787,67 +1807,91 @@ impl Engine {
 
     /// Saves edits to an existing subscription.
     pub fn save_subscription(self: &Arc<Self>, sub: Subscription, local_content: Option<String>) -> Result<()> {
+        let _commit = self.subscription_commit.lock().unwrap();
         let old = self.subscription(&sub.id).ok_or_else(|| anyhow!("subscription not found"))?;
         let mut sub = sub;
-        let mut nodes_changed = false;
-        if let Some(content) = &local_content {
-            let nodes = self.process_content(&sub, content)?;
-            sub.node_count = nodes.len();
-            sub.last_update = Some(now_unix());
-            self.store.save_raw(&sub.id, content)?;
-            self.store.save_nodes(&sub.id, &nodes)?;
-            self.with(|s| s.nodes.insert(sub.id.clone(), nodes));
-            nodes_changed = true;
-        }
-        let refetch = sub.is_remote()
-            && (old.url != sub.url || (old.user_agent != sub.user_agent) || old.last_update.is_none());
-        let refilter = !refetch && (old.include != sub.include || old.exclude != sub.exclude);
+        sub.node_count = old.node_count;
+        sub.last_update = old.last_update;
+        sub.last_attempt = old.last_attempt;
+        sub.last_error = old.last_error.clone();
+        sub.info = old.info.clone();
+        sub.web_page = old.web_page.clone();
         let id = sub.id.clone();
-        self.with(|s| {
-            if let Some(slot) = s.subs.iter_mut().find(|x| x.id == id) {
-                *slot = sub.clone();
+        let mut refetch = sub.is_remote()
+            && (old.url != sub.url || old.user_agent != sub.user_agent
+                || old.update_via != sub.update_via || old.last_update.is_none());
+        let refilter = !refetch && (old.include != sub.include || old.exclude != sub.exclude);
+        let content = match local_content {
+            Some(content) => Some(content),
+            None if refilter => {
+                let cached = self.store.read_raw(&id)?;
+                refetch = cached.is_none() && sub.is_remote();
+                cached
             }
-        });
-        if refilter {
-            match self.store.load_raw(&id) {
-                Some(raw) => {
-                    let nodes = self.process_content(&sub, &raw)?;
-                    self.with(|s| {
-                        if let Some(x) = s.subs.iter_mut().find(|x| x.id == id) {
-                            x.node_count = nodes.len();
-                        }
-                        s.nodes.insert(id.clone(), nodes.clone());
-                    });
-                    self.store.save_nodes(&id, &nodes)?;
-                    nodes_changed = true;
-                }
-                None if sub.is_remote() => {
-                    self.save_subs();
-                    self.update_subscription(&id);
-                    return Ok(());
-                }
-                None => {}
+            None => None,
+        };
+        let nodes_changed = content.is_some();
+        let content = content.map(|raw| -> Result<_> {
+            let nodes = self.process_content(&sub, &raw)?;
+            sub.node_count = nodes.len();
+            if !refilter {
+                sub.last_update = Some(now_unix());
             }
-        }
-        self.save_subs();
+            Ok((raw, nodes))
+        }).transpose()?;
+        let reload = nodes_changed || old.enabled != sub.enabled || old.name != sub.name;
+        self.commit_subscription(sub, content)?;
         self.wake_scheduler.notify_one();
         if refetch {
             self.update_subscription(&id);
-        } else if nodes_changed || old.enabled != sub.enabled || old.name != sub.name {
+        } else if reload {
             let this = self.clone();
             self.rt.spawn(async move { this.after_nodes_changed().await });
         }
         Ok(())
     }
 
+    /// Publish in-memory nodes only once both the index and the cache have been saved.
+    fn commit_subscription(&self, sub: Subscription, content: Option<(String, Vec<Node>)>) -> Result<bool> {
+        let _save = self.list_save.lock().unwrap();
+        let changed = self.with(|s| -> Result<bool> {
+            let id = sub.id.clone();
+            let mut next = s.subs.clone();
+            if let Some(slot) = next.iter_mut().find(|entry| entry.id == id) {
+                *slot = sub;
+            } else {
+                let at = next.iter().position(Subscription::is_local_nodes).unwrap_or(next.len());
+                next.insert(at, sub);
+            }
+            self.store.save_subscriptions(&next)?;
+            let mut changed = false;
+            if let Some((raw, nodes)) = content {
+                if let Err(e) = self.store.save_content(&id, &raw, &nodes) {
+                    self.store.save_subscriptions(&s.subs)
+                        .with_context(|| format!("restore subscription index after {e:#}"))?;
+                    return Err(e);
+                }
+                changed = s.nodes.get(&id) != Some(&nodes);
+                s.nodes.insert(id, nodes);
+            }
+            s.subs = next;
+            Ok(changed)
+        })?;
+        self.emit(Event::Subscriptions);
+        Ok(changed)
+    }
+
     pub fn set_subscription_enabled(self: &Arc<Self>, id: &str, enabled: bool) {
         if let Some(mut sub) = self.subscription(id) {
             sub.enabled = enabled;
-            let _ = self.save_subscription(sub, None);
+            if let Err(e) = self.save_subscription(sub, None) {
+                self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
+            }
         }
     }
 
     pub fn remove_subscription(self: &Arc<Self>, id: &str) {
+        let _commit = self.subscription_commit.lock().unwrap();
         self.with(|s| {
             s.subs.retain(|x| x.id != id);
             s.nodes.remove(id);
@@ -1860,6 +1904,7 @@ impl Engine {
 
     /// Removes several subscriptions with a single core reload.
     pub fn remove_subscriptions(self: &Arc<Self>, ids: &[String]) {
+        let _commit = self.subscription_commit.lock().unwrap();
         self.with(|s| {
             s.subs.retain(|x| !ids.contains(&x.id));
             for id in ids {
@@ -1876,6 +1921,7 @@ impl Engine {
 
     /// Enables or disables several subscriptions with a single core reload.
     pub fn set_subscriptions_enabled(self: &Arc<Self>, ids: &[String], enabled: bool) {
+        let _commit = self.subscription_commit.lock().unwrap();
         let changed = self.with(|s| {
             let mut changed = false;
             for x in s.subs.iter_mut().filter(|x| ids.contains(&x.id) && x.enabled != enabled) {
@@ -1940,8 +1986,8 @@ impl Engine {
 
     fn process_content(&self, sub: &Subscription, content: &str) -> Result<Vec<Node>> {
         let parsed = parse_subscription(content).map_err(|e| anyhow!(e))?;
-        for s in parsed.skipped.iter().take(20) {
-            self.log_app(LogLevel::Warn, format!("{}: skipped {s}", sub.name));
+        if !parsed.skipped.is_empty() {
+            self.log_app(LogLevel::Warn, format!("{}: skipped {} unsupported entries", sub.display_name(), parsed.skipped.len()));
         }
         let total = parsed.nodes.len();
         let nodes = filter_nodes(parsed.nodes, &sub.include, &sub.exclude).map_err(|e| anyhow!(e))?;
@@ -2005,66 +2051,78 @@ impl Engine {
 
     /// Returns whether the node list changed.
     async fn update_one(self: &Arc<Self>, id: &str, quiet: bool) -> bool {
-        let Some(sub) = self.subscription(id) else { return false };
-        if !sub.is_remote() || !self.with(|s| s.updating.insert(id.to_string())) {
+        if !self.with(|s| s.updating.insert(id.to_string())) {
             return false;
         }
         self.emit(Event::Subscriptions);
+        loop {
+            let Some(sub) = self.subscription(id).filter(Subscription::is_remote) else {
+                self.with(|s| s.updating.remove(id));
+                self.emit(Event::Subscriptions);
+                return false;
+            };
+            let result = self.fetch_nodes(&sub).await;
+            let _commit = self.subscription_commit.lock().unwrap();
+            let current = self.subscription(id);
+            if current.as_ref().is_none_or(|now| !same_subscription_request(now, &sub)) {
+                // A user edit may have requested a refresh while this ID was busy.
+                // Retry with the latest parameters; deletion exits at the top.
+                continue;
+            }
+            let changed = self.finish_subscription_update(&current.unwrap(), result, quiet);
+            self.with(|s| s.updating.remove(id));
+            self.emit(Event::Subscriptions);
+            return changed;
+        }
+    }
+
+    async fn fetch_nodes(&self, sub: &Subscription) -> Result<(fetch::Fetched, Vec<Node>)> {
         let settings = self.settings();
         let running = self.status().is_running();
         let proxy = Route::Proxy(self.mixed_proxy_url());
-        let routes = match (sub.update_via, running) {
-            (UpdateVia::Direct, _) | (_, false) => vec![Route::Direct],
-            (UpdateVia::Auto, true) => vec![proxy, Route::Direct],
-            (UpdateVia::Proxy, true) => vec![proxy],
-        };
+        let routes = subscription_routes(sub.update_via, running, proxy)?;
         let ua = if sub.user_agent.trim().is_empty() {
             settings.sub_user_agent.clone()
         } else {
             sub.user_agent.clone()
         };
         let timeout = Duration::from_secs(settings.sub_timeout_secs.max(5));
-        let result = async {
-            let fetched = fetch::fetch_subscription(&sub.url, &ua, timeout, &routes, 2).await?;
-            let nodes = self.process_content(&sub, &fetched.body)?;
-            Ok::<_, anyhow::Error>((fetched, nodes))
-        }
-        .await;
+        let fetched = fetch::fetch_subscription(&sub.url, &ua, timeout, &routes, 2).await?;
+        let nodes = self.process_content(sub, &fetched.body)?;
+        Ok((fetched, nodes))
+    }
 
+    fn finish_subscription_update(
+        &self, sub: &Subscription, result: Result<(fetch::Fetched, Vec<Node>)>, quiet: bool,
+    ) -> bool {
+        let id = sub.id.as_str();
         let now = now_unix();
-        let name = if sub.name.is_empty() { sub.url.clone() } else { sub.name.clone() };
-        let changed = match result {
-            Ok((fetched, nodes)) => {
-                let _ = self.store.save_raw(id, &fetched.body);
-                let _ = self.store.save_nodes(id, &nodes);
-                let count = nodes.len();
-                let changed = self.with(|s| {
-                    let changed = s.nodes.get(id) != Some(&nodes);
-                    s.nodes.insert(id.to_string(), nodes);
-                    if let Some(x) = s.subs.iter_mut().find(|x| x.id == id) {
-                        x.last_update = Some(now);
-                        x.last_attempt = Some(now);
-                        x.last_error = None;
-                        x.node_count = count;
-                        x.info = fetched.info.clone().or(x.info.take());
-                        if fetched.web_page.is_some() {
-                            x.web_page = fetched.web_page.clone();
-                        }
-                        if x.name.trim().is_empty() {
-                            x.name = fetched.title.clone().unwrap_or_else(|| host_of(&x.url));
-                        }
-                        if let Some(h) = fetched.update_interval_hours {
-                            // Respect the provider's hint only when the user kept the default.
-                            if x.interval_min == settings.sub_default_interval_min && h > 0 {
-                                x.interval_min = h * 60;
-                            }
-                        }
-                    }
-                    changed
-                });
+        let name = sub.display_name();
+        let committed = result.and_then(|(fetched, nodes)| {
+            let count = nodes.len();
+            let mut next = sub.clone();
+            next.last_update = Some(now);
+            next.last_attempt = Some(now);
+            next.last_error = None;
+            next.node_count = count;
+            next.info = fetched.info.or(next.info);
+            next.web_page = fetched.web_page.or(next.web_page);
+            if next.name.trim().is_empty() {
+                next.name = fetched.title.unwrap_or_else(|| next.source_host());
+            }
+            if let Some(hours) = fetched.update_interval_hours.filter(|h| *h > 0) {
+                if next.interval_min == self.with(|s| s.settings.sub_default_interval_min) {
+                    next.interval_min = hours.saturating_mul(60);
+                }
+            }
+            let changed = self.commit_subscription(next, Some((fetched.body, nodes)))?;
+            Ok((changed, count, fetched.route))
+        });
+        match committed {
+            Ok((changed, count, route)) => {
                 self.log_app(
                     LogLevel::Info,
-                    format!("updated {name} via {}: {count} nodes", fetched.route),
+                    format!("updated {name} via {route}: {count} nodes"),
                 );
                 if !quiet {
                     self.notice(NoticeKind::Success, Msg::new("notice.sub_updated").arg(&name).arg(count));
@@ -2072,21 +2130,19 @@ impl Engine {
                 changed
             }
             Err(e) => {
-                let msg = format!("{e:#}");
+                let msg = crate::model::redact_urls(&format!("{e:#}")).into_owned();
                 self.with(|s| {
                     if let Some(x) = s.subs.iter_mut().find(|x| x.id == id) {
                         x.last_attempt = Some(now);
                         x.last_error = Some(msg.clone());
                     }
                 });
+                self.save_subs();
                 self.log_app(LogLevel::Error, format!("update {name} failed: {msg}"));
                 self.notice(NoticeKind::Error, Msg::new("notice.sub_failed").arg(&name).arg(&msg));
                 false
             }
-        };
-        self.with(|s| s.updating.remove(id));
-        self.save_subs();
-        changed
+        }
     }
 
     async fn scheduler(self: &Arc<Self>) {
@@ -2150,6 +2206,7 @@ impl Engine {
     }
 
     fn save_providers(&self) {
+        let _save = self.list_save.lock().unwrap();
         let providers = self.rule_providers();
         if let Err(e) = self.store.save_rule_providers(&providers) {
             self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
@@ -2159,23 +2216,42 @@ impl Engine {
 
     /// Adds or replaces a rule provider and fetches it.
     pub fn save_rule_provider(self: &Arc<Self>, mut p: RuleProvider) -> String {
-        let is_new = p.id.is_empty();
-        if is_new {
+        if p.id.is_empty() {
             p.id = new_id();
         }
         let id = p.id.clone();
-        let refetch = self.with(|s| match s.providers.iter_mut().find(|x| x.id == id) {
-            Some(slot) => {
-                let refetch = slot.source != p.source || slot.format != p.format || slot.stored.is_none();
-                *slot = p;
-                refetch
-            }
-            None => {
-                s.providers.push(p);
-                true
-            }
-        });
-        self.save_providers();
+        if let Err(e) = self.try_save_rule_provider(p) {
+            self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
+        }
+        id
+    }
+
+    pub fn try_save_rule_provider(self: &Arc<Self>, mut p: RuleProvider) -> Result<String> {
+        if p.id.is_empty() {
+            p.id = new_id();
+        }
+        let id = p.id.clone();
+        let refetch = {
+            let _save = self.list_save.lock().unwrap();
+            self.with(|s| -> Result<bool> {
+                let mut next = s.providers.clone();
+                let refetch = match next.iter_mut().find(|x| x.id == id) {
+                    Some(slot) => {
+                        let changed = slot.source != p.source || slot.format != p.format || slot.stored.is_none();
+                        *slot = p;
+                        changed
+                    }
+                    None => {
+                        next.push(p);
+                        true
+                    }
+                };
+                self.store.save_rule_providers(&next)?;
+                s.providers = next;
+                Ok(refetch)
+            })?
+        };
+        self.emit(Event::RuleProviders);
         let this = self.clone();
         let id2 = id.clone();
         self.rt.spawn(async move {
@@ -2186,7 +2262,7 @@ impl Engine {
             }
         });
         self.wake_scheduler.notify_one();
-        id
+        Ok(id)
     }
 
     /// `CustomRule.list`, created if it isn't there yet (to open it in an editor).
@@ -2296,6 +2372,7 @@ impl Engine {
     }
 
     fn save_custom_groups(&self) {
+        let _save = self.list_save.lock().unwrap();
         let groups = self.custom_rule_groups();
         if let Err(e) = self.store.save_custom_rule_groups(&groups) {
             self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
@@ -2949,6 +3026,10 @@ impl Engine {
     }
 
     async fn download_with(&self, url: &str, timeout: Duration) -> Result<Vec<u8>> {
+        fetch::bounded_body(self.download_response(url, timeout).await?, 64 * 1024 * 1024).await
+    }
+
+    async fn download_response(&self, url: &str, timeout: Duration) -> Result<reqwest::Response> {
         let routes = self.routes();
         let mirror = self.settings().github_mirror.trim().to_string();
         let url = if !mirror.is_empty()
@@ -2962,8 +3043,8 @@ impl Engine {
         for route in &routes {
             let client = fetch::client(route, timeout, "BoxPilot")?;
             match client.get(&url).send().await.and_then(|r| r.error_for_status()) {
-                Ok(resp) => return Ok(resp.bytes().await?.to_vec()),
-                Err(e) => last = e.into(),
+                Ok(resp) => return Ok(resp),
+                Err(e) => last = e.without_url().into(),
             }
         }
         Err(last)
@@ -3434,9 +3515,10 @@ impl Engine {
         self.emit(Event::Update);
         self.log_app(LogLevel::Info, format!("downloading BoxPilot {}", release.version));
         let result: Result<PathBuf> = async {
-            let data = self.download_with(&asset.url, Duration::from_secs(600)).await?;
-            let name = asset.name.clone();
-            tokio::task::spawn_blocking(move || update::install(&update::extract_binary(&data, &name)?)).await?
+            let response = self.download_response(&asset.url, Duration::from_secs(600)).await?;
+            let file = crate::archive::download(response, asset.size, asset.digest.as_deref(), |_, _| {}).await?;
+            let version = release.version.clone();
+            tokio::task::spawn_blocking(move || update::install_archive(file, &asset.name, &version)).await?
         }
         .await;
         self.with(|s| {
@@ -3676,38 +3758,41 @@ impl Engine {
             }
             self.emit(Event::RuleProviders);
             let now = now_unix();
-            let result = self.fetch_provider(&p).await;
+            let result = self.fetch_provider(&p).await.and_then(|conv| {
+                let _save = self.list_save.lock().unwrap();
+                self.with(|s| -> Result<()> {
+                    let mut next = s.providers.clone();
+                    let x = next.iter_mut().find(|x| x.id == id).context("rule provider removed")?;
+                    anyhow::ensure!(x.source == p.source && x.format == p.format, "rule provider changed during download");
+                    let old = crate::config::provider_file(&dir, x);
+                    x.last_attempt = Some(now);
+                    x.stored = Some(conv.format);
+                    x.last_update = Some(now);
+                    x.last_error = None;
+                    x.rule_count = conv.rule_count;
+                    let path = crate::config::provider_file(&dir, x).context("missing rule-set format")?;
+                    self.store.save_rule_providers(&next)?;
+                    if let Err(e) = crate::store::write_atomic(&path, &conv.bytes) {
+                        self.store.save_rule_providers(&s.providers)
+                            .with_context(|| format!("restore rule provider index after {e:#}"))?;
+                        return Err(e);
+                    }
+                    s.providers = next;
+                    if let Some(old) = old.filter(|old| *old != path) {
+                        let _ = std::fs::remove_file(old);
+                    }
+                    Ok(())
+                })?;
+                Ok(conv)
+            });
             let name = p.name.clone();
             match result {
                 Ok(conv) => {
-                    let stored = RuleProvider { stored: Some(conv.format), ..p.clone() };
-                    // Remove a file of the other format left by an earlier conversion.
-                    if let Some(old) = crate::config::provider_file(&dir, &p) {
-                        let _ = std::fs::remove_file(old);
-                    }
-                    let path = crate::config::provider_file(&dir, &stored).unwrap();
-                    let write = crate::store::write_atomic(&path, &conv.bytes);
-                    self.with(|s| {
-                        if let Some(x) = s.providers.iter_mut().find(|x| x.id == id) {
-                            x.last_attempt = Some(now);
-                            match &write {
-                                Ok(()) => {
-                                    x.stored = Some(conv.format);
-                                    x.last_update = Some(now);
-                                    x.last_error = None;
-                                    x.rule_count = conv.rule_count;
-                                }
-                                Err(e) => x.last_error = Some(format!("{e:#}")),
-                            }
-                        }
-                    });
                     if conv.skipped > 0 {
                         self.log_app(LogLevel::Warn, format!("{name}: skipped {} rules sing-box cannot use", conv.skipped));
                     }
                     self.log_app(LogLevel::Info, format!("rule-set {name}: {} rules", conv.rule_count));
-                    if write.is_ok() {
-                        ok += 1;
-                    }
+                    ok += 1;
                     if !quiet {
                         self.notice(NoticeKind::Success, Msg::new("notice.rules_updated").arg(&name).arg(conv.rule_count));
                     }
@@ -3720,6 +3805,7 @@ impl Engine {
                             x.last_error = Some(msg.clone());
                         }
                     });
+                    self.save_providers();
                     self.log_app(LogLevel::Error, format!("rule-set {name}: {msg}"));
                     if !quiet {
                         self.notice(NoticeKind::Error, Msg::new("notice.rules_failed").arg(&name).arg(&msg));
@@ -3727,7 +3813,7 @@ impl Engine {
                 }
             }
             self.with(|s| s.updating.remove(&id));
-            self.save_providers();
+            self.emit(Event::RuleProviders);
         }
         // A changed file of an existing local rule-set is picked up by sing-box
         // itself; only a different configuration needs a reload.
@@ -3965,8 +4051,9 @@ impl Engine {
     /// Looks up the newest sing-box release on GitHub.
     pub fn check_core_update(self: &Arc<Self>) {
         let this = self.clone();
-        self.set_download(CoreDownloadState::Checking);
         self.rt.spawn(async move {
+            let Ok(_guard) = this.core_install.try_lock() else { return };
+            this.set_download(CoreDownloadState::Checking);
             this.refresh_core_version().await;
             match this.find_release().await {
                 Ok((r, _)) => {
@@ -3997,6 +4084,7 @@ impl Engine {
     pub fn install_core(self: &Arc<Self>) {
         let this = self.clone();
         self.rt.spawn(async move {
+            let Ok(_guard) = this.core_install.try_lock() else { return };
             if let Err(e) = this.install_core_async().await {
                 let msg = format!("{e:#}");
                 this.log_app(LogLevel::Error, format!("core download failed: {msg}"));
@@ -4007,6 +4095,7 @@ impl Engine {
     }
 
     async fn install_core_async(self: &Arc<Self>) -> Result<()> {
+        anyhow::ensure!(self.host.is_none(), "the embedded core cannot be replaced");
         self.set_download(CoreDownloadState::Checking);
         let (release, route) = self.find_release().await?;
         let mirror = self.settings().github_mirror;
@@ -4016,7 +4105,7 @@ impl Engine {
             format!("downloading {} via {}", release.asset_name, route.label()),
         );
         let mut last_emit = Instant::now();
-        let data = core_download::download(&client, &release, &mirror, |done, total| {
+        let data = core_download::download_to_file(&client, &release, &mirror, |done, total| {
             if last_emit.elapsed() > Duration::from_millis(100) || done == total {
                 last_emit = Instant::now();
                 self.set_download(CoreDownloadState::Downloading { done, total });
@@ -4024,53 +4113,88 @@ impl Engine {
         })
         .await?;
         self.set_download(CoreDownloadState::Installing);
-        let was_running = self.status().is_running();
+        let dest = self.paths().core_dir.clone();
+        let stage_dir = dest.clone();
+        let name = release.asset_name.clone();
+        let staged = tokio::task::spawn_blocking(move || core_download::stage_archive(&name, data, &stage_dir)).await??;
+        let candidate = staged.path().join(core_download::transaction::BINARY);
+        let (version, full) = process::detect_version_full(&candidate).await?;
+        anyhow::ensure!(full == release.version.trim_start_matches('v'), "downloaded core reports {full}, expected {}", release.version);
+        anyhow::ensure!(version >= CoreVersion::MIN_SUPPORTED, "unsupported downloaded core {full}");
         let mut slot = self.proc.lock().await;
+        let was_running = slot.is_some();
+        let old_path = self.settings().core_path;
+        let tx = core_download::transaction::Transaction::prepare(&dest, staged.path(), &old_path)?;
+        let start_new = was_running || (self.settings().auto_start_core && self.total_nodes() > 0);
         if was_running {
             self.stop_locked(&mut slot, true).await;
         }
-        let dest = self.paths().core_dir.clone();
-        let installed = {
-            let dest = dest.clone();
-            let name = release.asset_name.clone();
-            tokio::task::spawn_blocking(move || core_download::install_archive(&name, &data, &dest)).await?
-        };
-        if installed.is_ok() && !self.settings().core_path.is_empty() {
-            // Use the downloaded core instead of the custom path.
-            self.with(|s| s.settings.core_path.clear());
-            let _ = self.store.save_settings(&self.settings());
-            self.emit(Event::Settings);
+        let result = async {
+            tx.replace(staged.path())?;
+            if start_new {
+                let installed = self.paths().default_core_path();
+                self.start_with_core(&mut slot, Some((&installed, version))).await?;
+            }
+            let _commit = self.settings_commit.lock().unwrap();
+            let mut settings = self.settings();
+            anyhow::ensure!(settings.core_path == old_path, "core selection changed during installation");
+            if !old_path.is_empty() {
+                settings.core_path.clear();
+                self.store.save_settings(&settings)?;
+                self.with(|s| s.settings.core_path.clear());
+            }
+            tx.commit()
+        }.await;
+        if let Err(err) = result {
+            if slot.is_some() {
+                self.stop_locked(&mut slot, false).await;
+            }
+            tx.rollback(|previous| self.restore_core_selection(previous))
+                .with_context(|| format!("install failed ({err:#}); could not restore previous core"))?;
+            self.refresh_core_version().await;
+            if was_running {
+                self.start_locked(&mut slot).await
+                    .with_context(|| format!("install failed ({err:#}); previous core restored but could not restart"))?;
+            }
+            return Err(err);
         }
         self.with(|s| {
-            s.core_version = None;
-            s.core_version_full = None;
+            s.core_version = Some(version);
+            s.core_version_full = Some(full.clone());
         });
-        self.refresh_core_version().await;
-        let version = self.core_version_display().unwrap_or_else(|| release.version.clone());
-        if was_running {
-            let _ = self.start_locked(&mut slot).await;
-        }
-        drop(slot);
-        installed?;
-        self.set_download(CoreDownloadState::UpToDate(version.clone()));
-        self.notice(NoticeKind::Success, Msg::new("notice.core_installed").arg(&version));
-        if !was_running
-            && self.settings().auto_start_core
-            && self.host.as_ref().is_none_or(|h| h.can_autostart())
-            && self.total_nodes() > 0
-        {
-            let _ = self.start_async().await;
+        self.emit(Event::CoreInfo);
+        self.emit(Event::Settings);
+        self.set_download(CoreDownloadState::UpToDate(full.clone()));
+        self.notice(NoticeKind::Success, Msg::new("notice.core_installed").arg(&full));
+        Ok(())
+    }
+
+    fn restore_core_selection(&self, previous: &str) -> Result<()> {
+        if previous.is_empty() { return Ok(()); }
+        let _commit = self.settings_commit.lock().unwrap();
+        let mut settings = self.settings();
+        if settings.core_path.is_empty() {
+            settings.core_path = previous.into();
+            self.store.save_settings(&settings)?;
+            self.with(|s| s.settings.core_path = previous.into());
+            self.emit(Event::Settings);
         }
         Ok(())
     }
 }
 
-fn host_of(url: &str) -> String {
-    url.split("://")
-        .nth(1)
-        .and_then(|r| r.split(['/', '?', ':']).next())
-        .unwrap_or(url)
-        .to_string()
+fn same_subscription_request(a: &Subscription, b: &Subscription) -> bool {
+    a.url == b.url && a.user_agent == b.user_agent && a.update_via == b.update_via
+        && a.include == b.include && a.exclude == b.exclude
+}
+
+fn subscription_routes(via: UpdateVia, running: bool, proxy: Route) -> Result<Vec<Route>> {
+    match (via, running) {
+        (UpdateVia::Proxy, false) => bail!("subscription requires the proxy; start the core to refresh"),
+        (UpdateVia::Proxy, true) => Ok(vec![proxy]),
+        (UpdateVia::Auto, true) => Ok(vec![proxy, Route::Direct]),
+        _ => Ok(vec![Route::Direct]),
+    }
 }
 
 #[cfg(test)]
@@ -4079,6 +4203,159 @@ mod tests {
 
     fn group(name: &str, now: &str) -> ProxyGroup {
         ProxyGroup { name: name.into(), kind: "Selector".into(), now: now.into(), members: Vec::new() }
+    }
+
+    #[test]
+    fn proxy_only_subscriptions_never_fall_back_to_direct() {
+        let proxy = Route::Proxy("http://localhost:7890".into());
+        assert!(subscription_routes(UpdateVia::Proxy, false, proxy.clone()).is_err());
+        assert_eq!(subscription_routes(UpdateVia::Proxy, true, proxy.clone()).unwrap(), [proxy.clone()]);
+        assert_eq!(subscription_routes(UpdateVia::Auto, true, proxy.clone()).unwrap(), [proxy.clone(), Route::Direct]);
+        assert_eq!(subscription_routes(UpdateVia::Auto, false, proxy).unwrap(), [Route::Direct]);
+    }
+
+    #[test]
+    fn subscription_diagnostics_hide_credentials_and_back_off_after_failure() {
+        let mut sub = Subscription { url: "https://alice:secret@example.com/sub/token?k=secret".into(), ..Default::default() };
+        assert_eq!(sub.source_host(), "example.com");
+        assert_eq!(crate::model::redact_urls("failed: GET https://user:pw@example.com/token?k=abc timed out"),
+            "failed: GET [URL] timed out");
+        sub.name = sub.url.clone();
+        assert_eq!(sub.display_name(), "example.com");
+        sub.url = "not-a-url-secret".into();
+        assert_eq!(sub.source_host(), "subscription");
+        let skipped = parse_subscription("vless://sensitive-token@invalid").unwrap().skipped;
+        assert!(!skipped.is_empty());
+        assert!(!skipped.join(" ").contains("sensitive-token"));
+        let sub = Subscription {
+            url: "https://example.com".into(), last_update: Some(100), last_attempt: Some(100_000),
+            last_error: Some("proxy unavailable".into()), ..Default::default()
+        };
+        assert!(sub.next_due().unwrap() > 100_000);
+    }
+
+    #[tokio::test]
+    async fn stale_refresh_cannot_recreate_deleted_or_edited_nodes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for delete in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (engine, _rx) = Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let sub = Subscription {
+                id: "active".into(), url: format!("http://{}", listener.local_addr().unwrap()),
+                update_via: UpdateVia::Direct, ..Default::default()
+            };
+            engine.with(|s| s.subs.push(sub.clone()));
+            let worker = engine.clone();
+            let refresh = tokio::spawn(async move { worker.update_one("active", true).await });
+            let (mut conn, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await.unwrap().unwrap();
+            let mut request = [0; 512];
+            conn.read(&mut request).await.unwrap();
+            if delete {
+                engine.remove_subscription("active");
+            } else {
+                engine.save_subscription(Subscription {
+                    url: "https://example.com/new".into(), update_via: UpdateVia::Proxy, ..sub
+                }, None).unwrap();
+            }
+            let body = "socks5://127.0.0.1:1#stale";
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            conn.write_all(response.as_bytes()).await.unwrap();
+            assert!(!tokio::time::timeout(Duration::from_secs(10), refresh).await.unwrap().unwrap());
+            assert!(engine.nodes("active").is_empty());
+            assert!(engine.store.load_raw("active").is_none());
+            if !delete {
+                assert!(engine.subscription("active").unwrap().last_error.unwrap().contains("proxy"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_subscription_commit_keeps_active_nodes_and_last_update() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, _rx) = Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old = "socks5://127.0.0.1:1#previous";
+        let id = engine.add_subscription(Subscription::default(), Some(old.into())).unwrap();
+        engine.with(|s| {
+            let sub = &mut s.subs[0];
+            sub.url = format!("http://{}", listener.local_addr().unwrap());
+            sub.last_update = Some(123);
+        });
+        let subs = &engine.paths().subs_dir;
+        let backup = dir.path().join("saved-subs");
+        std::fs::rename(subs, &backup).unwrap();
+        std::fs::write(subs, b"directory unavailable").unwrap();
+        let response = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 512];
+            stream.read(&mut request).await.unwrap();
+            let body = "socks5://127.0.0.1:2#new";
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        });
+        assert!(!engine.update_one(&id, false).await);
+        response.await.unwrap();
+        let sub = engine.subscription(&id).unwrap();
+        assert!(sub.last_error.is_some());
+        assert_eq!(sub.last_update, Some(123));
+        assert_eq!(engine.nodes(&id)[0].name, "previous");
+        std::fs::remove_file(subs).unwrap();
+        std::fs::rename(backup, subs).unwrap();
+        assert_eq!(engine.store.load_raw(&id).as_deref(), Some(old));
+    }
+
+    #[tokio::test]
+    async fn unwritable_indexes_prevent_subscription_and_rule_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, mut rx) = Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
+        let old = "socks5://127.0.0.1:1#previous";
+        let id = engine.add_subscription(Subscription::default(), Some(old.into())).unwrap();
+        let mut sub = engine.subscription(&id).unwrap();
+        let index = engine.paths().subs_file();
+        std::fs::rename(&index, index.with_extension("backup")).unwrap();
+        std::fs::create_dir(&index).unwrap();
+        let raw = "socks5://127.0.0.1:2#new";
+        let fetched = fetch::Fetched { body: raw.into(), ..Default::default() };
+        let nodes = engine.process_content(&sub, raw).unwrap();
+        assert!(!engine.finish_subscription_update(&sub, Ok((fetched, nodes)), false));
+        sub.name = "edited".into();
+        assert!(engine.save_subscription(sub, None).is_err());
+        assert_eq!(engine.store.load_raw(&id).as_deref(), Some(old));
+        assert_eq!(engine.nodes(&id)[0].name, "previous");
+
+        let source = dir.path().join("updates.list");
+        std::fs::write(&source, "DOMAIN-SUFFIX,example.org").unwrap();
+        let p = RuleProvider { id: "p".into(), source: source.to_str().unwrap().into(), ..Default::default() };
+        engine.with(|s| s.providers.push(p.clone()));
+        std::fs::create_dir(engine.paths().rules_file()).unwrap();
+        assert_eq!(engine.update_providers(vec![p.id.clone()], false).await, 0);
+        assert!(engine.rule_providers()[0].stored.is_none());
+        assert!(engine.try_save_rule_provider(p).is_err());
+        while let Ok(event) = rx.try_recv() {
+            assert!(!matches!(event, Event::Notice(NoticeKind::Success, _)));
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_rule_conversion_write_keeps_previous_rule_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, _rx) = Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
+        let source = dir.path().join("rule.srs");
+        std::fs::write(&source, b"SRS body").unwrap();
+        let p = RuleProvider {
+            id: "provider".into(), source: source.to_str().unwrap().into(),
+            stored: Some(rules::RuleFormat::SingBoxSource), ..Default::default()
+        };
+        let rules_dir = engine.rules_dir();
+        std::fs::create_dir_all(&rules_dir).unwrap();
+        let old = crate::config::provider_file(&rules_dir, &p).unwrap();
+        std::fs::write(&old, "previous").unwrap();
+        std::fs::create_dir(old.with_extension("srs")).unwrap();
+        engine.with(|s| s.providers.push(p));
+        assert_eq!(engine.update_providers(vec!["provider".into()], false).await, 0);
+        assert_eq!(std::fs::read(old).unwrap(), b"previous");
+        assert!(engine.rule_providers()[0].last_error.is_some());
     }
 
     #[test]

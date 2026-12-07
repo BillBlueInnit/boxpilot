@@ -21,7 +21,14 @@ rand = "0.9"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
+tempfile = "3"
+sha2 = "0.10"
+encoding_rs = "0.8"
+mime = "0.3"
 maxminddb = "0.26"
+
+[dev-dependencies]
+http = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

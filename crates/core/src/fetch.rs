@@ -83,13 +83,18 @@ pub async fn fetch_subscription(
 }
 
 async fn fetch_once(client: &reqwest::Client, url: &str) -> Result<Fetched> {
-    let resp = client.get(url).send().await?;
+    let resp = client.get(url).send().await.map_err(reqwest::Error::without_url)?;
     let status = resp.status();
     if !status.is_success() {
         bail!("HTTP {}", status.as_u16());
     }
     let headers = resp.headers().clone();
-    let body = resp.text().await?;
+    let bytes = bounded_body(resp, 16 * 1024 * 1024).await?;
+    let charset = header(&headers, "content-type")
+        .and_then(|s| s.parse::<mime::Mime>().ok())
+        .and_then(|m| encoding_rs::Encoding::for_label(m.get_param("charset")?.as_str().as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    let body = charset.decode(&bytes).0.into_owned();
     Ok(Fetched {
         body,
         info: header(&headers, "subscription-userinfo").and_then(|v| parse_userinfo(&v)),
@@ -101,6 +106,20 @@ async fn fetch_once(client: &reqwest::Client, url: &str) -> Result<Fetched> {
         web_page: header(&headers, "profile-web-page-url"),
         route: "",
     })
+}
+
+pub(crate) async fn bounded_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        bail!("response exceeds {limit} bytes");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(reqwest::Error::without_url)? {
+        if chunk.len() > limit - bytes.len() {
+            bail!("response exceeds {limit} bytes");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 fn header(h: &HeaderMap, name: &str) -> Option<String> {
@@ -165,6 +184,22 @@ fn strip_ext(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn request_errors_do_not_contain_subscription_credentials() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/private-path?token=test-secret", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(stream);
+        });
+        let error = fetch_subscription(&url, "BoxPilot", Duration::from_secs(5), &[Route::Direct], 1)
+            .await.unwrap_err();
+        server.await.unwrap();
+        let message = format!("{error:#}");
+        assert!(!message.contains("private-path"));
+        assert!(!message.contains("test-secret"));
+    }
 
     #[test]
     fn userinfo() {

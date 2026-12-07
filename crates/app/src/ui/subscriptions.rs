@@ -116,7 +116,7 @@ impl SubscriptionsPage {
                                             .min_w_0()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .truncate()
-                                            .child(if sub.name.is_empty() { t!("subs.untitled").to_string() } else { sub.name.clone() }),
+                                            .child(if sub.name.is_empty() { t!("subs.untitled").to_string() } else { sub.display_name() }),
                                     )
                                     .when(!remote, |d| d.child(pill(t!("subs.local"), t.muted_foreground, t.muted)))
                                     .when(updating, |d| d.child(pill(t!("subs.updating"), t.info, t.info.opacity(0.12))))
@@ -129,7 +129,7 @@ impl SubscriptionsPage {
                                     .text_xs()
                                     .text_color(t.muted_foreground)
                                     .truncate()
-                                    .child(if remote { sub.url.clone() } else { t!("subs.pasted").to_string() }),
+                                    .child(if remote { sub.source_host() } else { t!("subs.pasted").to_string() }),
                             ),
                     )
                     .when(!selecting, |d| d.child(
@@ -222,7 +222,8 @@ impl SubscriptionsPage {
                         .child(div().text_xs().text_color(if expiring { t.warning } else { t.muted_foreground }).child(text)),
                 )
             })
-            .when_some(sub.last_error.clone().filter(|_| !updating), |d, err| {
+            .when_some(sub.last_error.as_deref().filter(|_| !updating), |d, err| {
+                let err = boxpilot_core::model::redact_urls(err).into_owned();
                 d.child(
                     h_flex()
                         .gap_2()

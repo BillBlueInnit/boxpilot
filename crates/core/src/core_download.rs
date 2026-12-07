@@ -1,10 +1,12 @@
 //! Downloads the sing-box core from the official GitHub releases.
 
-use std::io::Read;
+pub(crate) mod transaction;
+
+use std::fs::File;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use futures_util::StreamExt;
 use serde::Deserialize;
 
 const REPO: &str = "SagerNet/sing-box";
@@ -16,6 +18,7 @@ pub struct Release {
     pub asset_name: String,
     pub download_url: String,
     pub size: u64,
+    pub digest: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +34,7 @@ struct GhAsset {
     name: String,
     browser_download_url: String,
     size: u64,
+    digest: Option<String>,
 }
 
 fn platform_suffix() -> Result<String> {
@@ -79,6 +83,7 @@ pub async fn latest_release(client: &reqwest::Client, include_prerelease: bool) 
             asset_name: a.name,
             download_url: a.browser_download_url,
             size: a.size,
+            digest: a.digest,
         };
         let replace = match &best {
             None => true,
@@ -99,8 +104,20 @@ pub async fn download(
     client: &reqwest::Client,
     release: &Release,
     mirror_prefix: &str,
-    mut progress: impl FnMut(u64, u64),
+    progress: impl FnMut(u64, u64),
 ) -> Result<Vec<u8>> {
+    let mut file = download_to_file(client, release, mirror_prefix, progress).await?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) async fn download_to_file(
+    client: &reqwest::Client,
+    release: &Release,
+    mirror_prefix: &str,
+    progress: impl FnMut(u64, u64),
+) -> Result<File> {
     let url = if mirror_prefix.trim().is_empty() {
         release.download_url.clone()
     } else {
@@ -111,99 +128,28 @@ pub async fn download(
         .timeout(std::time::Duration::from_secs(600))
         .send()
         .await
-        .with_context(|| format!("download {url}"))?
-        .error_for_status()?;
-    let total = resp.content_length().unwrap_or(release.size);
-    let mut data = Vec::with_capacity(total as usize);
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        data.extend_from_slice(&chunk?);
-        progress(data.len() as u64, total);
-    }
-    if release.size > 0 && data.len() as u64 != release.size {
-        bail!("download incomplete ({} of {} bytes)", data.len(), release.size);
-    }
-    Ok(data)
+        .map_err(reqwest::Error::without_url)?
+        .error_for_status().map_err(reqwest::Error::without_url)?;
+    crate::archive::download(resp, release.size, release.digest.as_deref(), progress).await
 }
 
-/// Extracts the release archive (`.zip` on Windows, `.tar.gz` elsewhere).
+pub(crate) fn stage_archive(
+    name: &str, file: impl Read + std::io::Seek, parent: &Path,
+) -> Result<tempfile::TempDir> {
+    std::fs::create_dir_all(parent)?;
+    let stage = tempfile::Builder::new().prefix(".core-stage-").tempdir_in(parent)?;
+    let wanted: &[&str] = if cfg!(windows) { &["sing-box.exe", "wintun.dll"] } else { &["sing-box"] };
+    crate::archive::extract(file, name, stage.path(), wanted)?;
+    Ok(stage)
+}
+
+/// Installs a caller-supplied local archive after all selected files have been extracted.
 pub fn install_archive(name: &str, archive: &[u8], dest: &Path) -> Result<()> {
-    if name.ends_with(".tar.gz") {
-        install_tar_gz(archive, dest)
-    } else {
-        install_zip(archive, dest)
-    }
-}
-
-/// Writes one extracted file, replacing the old one and keeping it executable.
-fn place_file(dest: &Path, name: &str, data: &[u8]) -> Result<()> {
-    let target = dest.join(name);
-    let tmp = dest.join(format!("{name}.new"));
-    std::fs::write(&tmp, data)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
-    }
-    if target.exists() {
-        std::fs::remove_file(&target)
-            .with_context(|| format!("replace {} (is it still running?)", target.display()))?;
-    }
-    std::fs::rename(&tmp, &target)?;
-    Ok(())
-}
-
-fn install_tar_gz(archive: &[u8], dest: &Path) -> Result<()> {
-    std::fs::create_dir_all(dest)?;
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
-    let mut found_exe = false;
-    for entry in tar.entries().context("open archive")? {
-        let mut entry = entry?;
-        if !entry.header().entry_type().is_file() {
-            continue;
-        }
-        let Some(name) = entry.path()?.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            continue;
-        };
-        if name.eq_ignore_ascii_case("LICENSE") {
-            continue;
-        }
-        let mut buf = Vec::new();
-        entry.read_to_end(&mut buf)?;
-        place_file(dest, &name, &buf)?;
-        found_exe |= name.starts_with("sing-box");
-    }
-    if !found_exe {
-        bail!("archive does not contain sing-box");
-    }
-    Ok(())
-}
-
-fn install_zip(archive: &[u8], dest: &Path) -> Result<()> {
-    std::fs::create_dir_all(dest)?;
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).context("open archive")?;
-    let mut found_exe = false;
-    for i in 0..zip.len() {
-        let mut entry = zip.by_index(i)?;
-        if entry.is_dir() {
-            continue;
-        }
-        let Some(name) = entry
-            .enclosed_name()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        else {
-            continue;
-        };
-        if name.eq_ignore_ascii_case("LICENSE") {
-            continue;
-        }
-        let mut buf = Vec::new();
-        entry.read_to_end(&mut buf)?;
-        place_file(dest, &name, &buf)?;
-        found_exe |= name.starts_with("sing-box");
-    }
-    if !found_exe {
-        bail!("archive does not contain sing-box");
+    let stage = stage_archive(name, Cursor::new(archive), dest)?;
+    let tx = transaction::Transaction::prepare(dest, stage.path(), "")?;
+    if let Err(err) = tx.replace(stage.path()).and_then(|_| tx.commit()) {
+        tx.rollback(|_| Ok(())).with_context(|| format!("rollback after {err:#}"))?;
+        return Err(err);
     }
     Ok(())
 }

@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "boxpilot"
-version = "1.1.10"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "boxpilot-core",
@@ -740,16 +740,19 @@ dependencies = [
 
 [[package]]
 name = "boxpilot-core"
-version = "1.1.10"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "encoding_rs",
  "flate2",
  "futures-util",
+ "http",
  "libc",
  "log",
  "maxminddb",
+ "mime",
  "percent-encoding",
  "rand 0.9.5",
  "regex",
@@ -757,7 +760,9 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2 0.10.9",
  "tar",
+ "tempfile",
  "tokio",
  "windows-sys 0.59.0",
  "winreg 0.55.0",

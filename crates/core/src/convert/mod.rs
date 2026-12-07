@@ -93,15 +93,14 @@ fn parse_clash_result(text: &str) -> Result<ParseResult, String> {
 fn parse_links(text: &str) -> ParseResult {
     let mut nodes = Vec::new();
     let mut skipped = Vec::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for (index, line) in text.lines().map(str::trim).enumerate() {
         if !line.contains("://") {
             continue;
         }
         match parse_uri(line) {
             Ok(n) => nodes.push(n),
             Err(e) => {
-                let preview: String = line.chars().take(48).collect();
-                skipped.push(format!("{preview}…: {e}"));
+                skipped.push(format!("line {}: {e}", index + 1));
             }
         }
     }
