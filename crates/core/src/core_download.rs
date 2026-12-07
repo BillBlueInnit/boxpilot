@@ -50,11 +50,11 @@ fn platform_suffix() -> Result<String> {
     Ok(format!("{os}-{arch}.{ext}"))
 }
 
-/// Finds the newest release (optionally including pre-releases) with a build for this platform.
+/// Finds the highest-version release (optionally including pre-releases) with a build for this platform.
 pub async fn latest_release(client: &reqwest::Client, include_prerelease: bool) -> Result<Release> {
     let suffix = platform_suffix()?;
     let releases: Vec<GhRelease> = client
-        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=15"))
+        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=30"))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -63,23 +63,35 @@ pub async fn latest_release(client: &reqwest::Client, include_prerelease: bool) 
         .context("query GitHub releases")?
         .json()
         .await?;
+    let mut best: Option<Release> = None;
     for r in releases {
         if r.draft || (r.prerelease && !include_prerelease) {
             continue;
         }
-        let version = r.tag_name.trim_start_matches('v').to_string();
+        let version = r.tag_name.trim_start_matches(['v', 'V']).to_string();
         let wanted = format!("sing-box-{version}-{suffix}");
-        if let Some(a) = r.assets.into_iter().find(|a| a.name == wanted) {
-            return Ok(Release {
-                version,
-                prerelease: r.prerelease,
-                asset_name: a.name,
-                download_url: a.browser_download_url,
-                size: a.size,
-            });
+        let Some(a) = r.assets.into_iter().find(|a| a.name == wanted) else {
+            continue;
+        };
+        let candidate = Release {
+            version,
+            prerelease: r.prerelease,
+            asset_name: a.name,
+            download_url: a.browser_download_url,
+            size: a.size,
+        };
+        let replace = match &best {
+            None => true,
+            Some(cur) => {
+                crate::config::CoreVersion::compare_semver(&candidate.version, &cur.version)
+                    == Some(std::cmp::Ordering::Greater)
+            }
+        };
+        if replace {
+            best = Some(candidate);
         }
     }
-    bail!("no sing-box release found for {suffix}")
+    best.ok_or_else(|| anyhow::anyhow!("no sing-box release found for {suffix}"))
 }
 
 /// Downloads `release` and reports `(downloaded, total)` while doing so.

@@ -569,7 +569,7 @@ impl MainView {
             CoreStatus::Stopped => t.muted_foreground,
         };
         let version = engine
-            .core_version()
+            .core_version_display()
             .map(|v| format!("sing-box {v}"))
             .unwrap_or_else(|| t!("core.not_installed_short").to_string());
         let sub_count = engine.subscriptions().len();

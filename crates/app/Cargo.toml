@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "A clean sing-box client with a built-in subscription converter"
-homepage = "https://github.com/BillBlueInnit/boxpilot"
 repository = "https://github.com/BillBlueInnit/boxpilot"
 authors = ["BillBlueInnit <billblueinnit@gmail.com>"]
 

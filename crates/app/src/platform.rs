@@ -119,6 +119,7 @@ pub fn translucency() -> Translucency {
 
 /// How a Wayland compositor blurs behind a translucent window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 pub enum CompositorBlur {
     /// org_kde_kwin_blur (KWin), which GPUI asks for itself.
     Kde,

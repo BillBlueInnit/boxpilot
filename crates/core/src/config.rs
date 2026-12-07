@@ -42,19 +42,67 @@ pub struct CoreVersion {
 impl CoreVersion {
     pub const MIN_SUPPORTED: CoreVersion = CoreVersion { major: 1, minor: 12, patch: 0 };
 
-    /// Parses `sing-box version 1.14.4` or `1.14.4-beta.1`.
-    pub fn parse(text: &str) -> Option<Self> {
-        let token = text
-            .split_whitespace()
-            .find(|t| t.chars().next().is_some_and(|c| c.is_ascii_digit()) && t.contains('.'))?;
-        let mut parts = token
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.parse::<u32>().ok());
-        Some(Self {
+    /// Parses `sing-box version 1.14.4` or `1.15.0-alpha.17`, returning both
+    /// the numeric `(major, minor, patch)` and the full version string including
+    /// any prerelease suffix (e.g. `1.15.0-alpha.17`).
+    pub fn parse_full(text: &str) -> Option<(Self, String)> {
+        let token = text.split_whitespace().find_map(|raw| {
+            let t = raw.trim_matches(|c: char| matches!(c, ',' | ';' | ')' | '('));
+            let s = t.strip_prefix(['v', 'V']).unwrap_or(t);
+            (s.chars().next().is_some_and(|c| c.is_ascii_digit()) && s.contains('.')).then_some(s)
+        })?;
+        let core = token.split(['-', '+']).next()?;
+        let mut parts = core.split('.').map(|s| s.parse::<u32>().ok());
+        let ver = Self {
             major: parts.next()??,
             minor: parts.next()??,
             patch: parts.next().flatten().unwrap_or(0),
+        };
+        Some((ver, token.to_string()))
+    }
+
+    /// Parses `sing-box version 1.14.4` or `1.14.4-beta.1`.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::parse_full(text).map(|(v, _)| v)
+    }
+
+    /// Compares two SemVer strings including prerelease tags (`1.15.0 > 1.15.0-rc.1
+    /// > 1.15.0-beta.2 > 1.15.0-alpha.17 > 1.15.0-alpha.2 > 1.14.4`).
+    pub fn compare_semver(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+        let (va, sa) = Self::parse_full(a)?;
+        let (vb, sb) = Self::parse_full(b)?;
+        let ord = va.cmp(&vb);
+        if ord != std::cmp::Ordering::Equal {
+            return Some(ord);
+        }
+        let pre_a = sa.split('+').next().unwrap_or(&sa).split_once('-').map(|(_, p)| p);
+        let pre_b = sb.split('+').next().unwrap_or(&sb).split_once('-').map(|(_, p)| p);
+        Some(match (pre_a, pre_b) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(pa), Some(pb)) => {
+                let mut ia = pa.split('.');
+                let mut ib = pb.split('.');
+                loop {
+                    match (ia.next(), ib.next()) {
+                        (None, None) => break std::cmp::Ordering::Equal,
+                        (None, Some(_)) => break std::cmp::Ordering::Less,
+                        (Some(_), None) => break std::cmp::Ordering::Greater,
+                        (Some(xa), Some(xb)) => {
+                            let c = match (xa.parse::<u64>(), xb.parse::<u64>()) {
+                                (Ok(na), Ok(nb)) => na.cmp(&nb),
+                                (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                                (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                                (Err(_), Err(_)) => xa.to_ascii_lowercase().cmp(&xb.to_ascii_lowercase()),
+                            };
+                            if c != std::cmp::Ordering::Equal {
+                                break c;
+                            }
+                        }
+                    }
+                }
+            }
         })
     }
 
@@ -884,9 +932,23 @@ mod tests {
 
     #[test]
     fn version_parse() {
-        let v = CoreVersion::parse("sing-box version 1.14.4\n\nEnvironment: go1.25").unwrap();
+        let (v, full) = CoreVersion::parse_full("sing-box version 1.14.4\n\nEnvironment: go1.25").unwrap();
         assert_eq!(v, CoreVersion { major: 1, minor: 14, patch: 4 });
+        assert_eq!(full, "1.14.4");
+
+        let (v_pre, full_pre) =
+            CoreVersion::parse_full("sing-box version 1.15.0-alpha.17\n\nEnvironment: go1.25").unwrap();
+        assert_eq!(v_pre, CoreVersion { major: 1, minor: 15, patch: 0 });
+        assert_eq!(full_pre, "1.15.0-alpha.17");
         assert!(CoreVersion::parse("1.13.0-beta.2").unwrap().at_least(1, 13));
+
+        use std::cmp::Ordering::*;
+        assert_eq!(CoreVersion::compare_semver("1.15.0-alpha.17", "1.15.0-alpha.17"), Some(Equal));
+        assert_eq!(CoreVersion::compare_semver("1.15.0-alpha.17", "1.15.0-alpha.2"), Some(Greater));
+        assert_eq!(CoreVersion::compare_semver("1.15.0-beta.1", "1.15.0-alpha.17"), Some(Greater));
+        assert_eq!(CoreVersion::compare_semver("1.15.0-rc.1", "1.15.0-beta.2"), Some(Greater));
+        assert_eq!(CoreVersion::compare_semver("1.15.0", "1.15.0-rc.1"), Some(Greater));
+        assert_eq!(CoreVersion::compare_semver("1.15.0-alpha.17", "1.14.9"), Some(Greater));
     }
 
     #[test]

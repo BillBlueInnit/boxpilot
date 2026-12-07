@@ -254,6 +254,7 @@ struct State {
     nodes: HashMap<String, Vec<Node>>,
     status: CoreStatus,
     core_version: Option<CoreVersion>,
+    core_version_full: Option<String>,
     latest_release: Option<Release>,
     download: CoreDownloadState,
     sysproxy_applied: bool,
@@ -423,6 +424,7 @@ impl Engine {
                 nodes,
                 status: CoreStatus::Stopped,
                 core_version: None,
+                core_version_full: None,
                 latest_release: None,
                 download: CoreDownloadState::Idle,
                 sysproxy_applied: false,
@@ -514,6 +516,15 @@ impl Engine {
 
     pub fn core_version(&self) -> Option<CoreVersion> {
         self.with(|s| s.core_version)
+    }
+
+    /// Full core version string including any prerelease suffix (e.g. `1.15.0-alpha.17`).
+    pub fn core_version_display(&self) -> Option<String> {
+        self.with(|s| {
+            s.core_version_full
+                .clone()
+                .or_else(|| s.core_version.map(|v| v.to_string()))
+        })
     }
 
     pub fn core_path(&self) -> PathBuf {
@@ -905,7 +916,10 @@ impl Engine {
         let (version, built, generation) = match self.host.clone() {
             Some(host) => {
                 let version = host.version();
-                self.with(|s| s.core_version = Some(version));
+                self.with(|s| {
+                    s.core_version = Some(version);
+                    s.core_version_full = Some(version.to_string());
+                });
                 let built = self.prepare_config(&settings, version).await?;
                 // Errors from an earlier run must not explain this one.
                 self.with(|s| s.last_error = None);
@@ -931,8 +945,11 @@ impl Engine {
                 let version = match self.core_version() {
                     Some(v) => v,
                     None => {
-                        let v = process::detect_version(&core).await?;
-                        self.with(|s| s.core_version = Some(v));
+                        let (v, full) = process::detect_version_full(&core).await?;
+                        self.with(|s| {
+                            s.core_version = Some(v);
+                            s.core_version_full = Some(full);
+                        });
                         self.emit(Event::CoreInfo);
                         v
                     }
@@ -1627,7 +1644,10 @@ impl Engine {
                 this.apply_launch_at_login(new.launch_at_login);
             }
             if old.core_path != new.core_path {
-                this.with(|s| s.core_version = None);
+                this.with(|s| {
+                    s.core_version = None;
+                    s.core_version_full = None;
+                });
                 this.refresh_core_version().await;
             }
             if !this.status().is_running() {
@@ -3901,14 +3921,18 @@ impl Engine {
 
     pub async fn refresh_core_version(&self) {
         let core = self.core_path();
-        let v = if let Some(host) = &self.host {
-            Some(host.version())
+        let detected = if let Some(host) = &self.host {
+            let v = host.version();
+            Some((v, v.to_string()))
         } else if core.is_file() {
-            process::detect_version(&core).await.ok()
+            process::detect_version_full(&core).await.ok()
         } else {
             None
         };
-        self.with(|s| s.core_version = v);
+        self.with(|s| {
+            s.core_version = detected.as_ref().map(|(v, _)| *v);
+            s.core_version_full = detected.map(|(_, full)| full);
+        });
         self.emit(Event::CoreInfo);
     }
 
@@ -3943,13 +3967,23 @@ impl Engine {
         let this = self.clone();
         self.set_download(CoreDownloadState::Checking);
         self.rt.spawn(async move {
+            this.refresh_core_version().await;
             match this.find_release().await {
                 Ok((r, _)) => {
-                    let installed = this.core_version().map(|v| v.to_string());
-                    let state = if installed.as_deref() == Some(r.version.as_str()) {
-                        CoreDownloadState::UpToDate(r.version.clone())
-                    } else {
-                        CoreDownloadState::Available(r.version.clone())
+                    let installed = this.core_version_display();
+                    let state = match installed.as_deref() {
+                        Some(inst) => {
+                            let up_to_date = match CoreVersion::compare_semver(inst, &r.version) {
+                                Some(ord) => ord != std::cmp::Ordering::Less,
+                                None => inst.eq_ignore_ascii_case(&r.version),
+                            };
+                            if up_to_date {
+                                CoreDownloadState::UpToDate(inst.to_string())
+                            } else {
+                                CoreDownloadState::Available(r.version.clone())
+                            }
+                        }
+                        None => CoreDownloadState::Available(r.version.clone()),
                     };
                     this.with(|s| s.latest_release = Some(r));
                     this.set_download(state);
@@ -4007,9 +4041,12 @@ impl Engine {
             let _ = self.store.save_settings(&self.settings());
             self.emit(Event::Settings);
         }
-        self.with(|s| s.core_version = None);
+        self.with(|s| {
+            s.core_version = None;
+            s.core_version_full = None;
+        });
         self.refresh_core_version().await;
-        let version = self.core_version().map(|v| v.to_string()).unwrap_or(release.version.clone());
+        let version = self.core_version_display().unwrap_or_else(|| release.version.clone());
         if was_running {
             let _ = self.start_locked(&mut slot).await;
         }

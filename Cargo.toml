@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/core", "crates/app"]
 
 [workspace.package]
-version = "1.1.9"
+version = "1.1.10"
 edition = "2024"
 license = "MIT"
 
@@ -14,11 +14,24 @@ serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util", "fs"] }
 log = "0.4"
 
+[profile.dev]
+# Line tables keep file:line backtraces while shrinking PDB/DWARF size and link time.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Keep GPUI and dependencies smooth at runtime without emitting heavy debug symbols.
+opt-level = 2
+debug = false
+
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 4
+codegen-units = 8
 strip = true
 
-[profile.dev.package."*"]
-opt-level = 2
+# Fast optimized profile for local testing (skips LTO and keeps incremental codegen).
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

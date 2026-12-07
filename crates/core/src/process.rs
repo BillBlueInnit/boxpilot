@@ -124,14 +124,18 @@ fn command(core: &Path) -> Command {
     cmd
 }
 
-pub async fn detect_version(core: &Path) -> Result<CoreVersion> {
+pub async fn detect_version_full(core: &Path) -> Result<(CoreVersion, String)> {
     let out = command(core)
         .arg("version")
         .output()
         .await
         .with_context(|| format!("run {}", core.display()))?;
     let text = String::from_utf8_lossy(&out.stdout);
-    CoreVersion::parse(&text).with_context(|| format!("unrecognized version output: {text}"))
+    CoreVersion::parse_full(&text).with_context(|| format!("unrecognized version output: {text}"))
+}
+
+pub async fn detect_version(core: &Path) -> Result<CoreVersion> {
+    detect_version_full(core).await.map(|(v, _)| v)
 }
 
 /// Validates a config; returns the core's error message on failure.

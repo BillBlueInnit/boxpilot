@@ -204,7 +204,7 @@ impl SettingsPage {
     fn core_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let engine = self.state.read(cx).engine.clone();
         let t = cx.theme();
-        let version = engine.core_version();
+        let version = engine.core_version_display();
         let installed = engine.core_installed();
         let state = engine.download_state();
         let settings = engine.settings();
@@ -213,7 +213,7 @@ impl SettingsPage {
             CoreDownloadState::Checking | CoreDownloadState::Downloading { .. } | CoreDownloadState::Installing
         );
         let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
-        let status_line: String = match (&state, version) {
+        let status_line: String = match (&state, &version) {
             (CoreDownloadState::Checking, _) => t!("core.checking").into(),
             (CoreDownloadState::Available(v), _) => t!("core.available", v),
             (CoreDownloadState::UpToDate(v), _) => t!("core.uptodate", v),
@@ -305,7 +305,8 @@ impl SettingsPage {
                 Some(t!("set.prerelease_desc")),
                 Toggle::new("prerelease").checked(settings.core_prerelease).on_change(move |v, _, _| {
                     let v = *v;
-                    e3.update_settings(|s| s.core_prerelease = v)
+                    e3.update_settings(|s| s.core_prerelease = v);
+                    e3.check_core_update();
                 }),
                 cx,
             ))
