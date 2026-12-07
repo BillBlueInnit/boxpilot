@@ -845,6 +845,198 @@ impl ServicePreset {
     }
 }
 
+/// One built-in group of game accelerator or kernel anti-cheat processes and
+/// dedicated verification domains that should bypass the proxy in Rule mode.
+#[derive(Debug, Clone, Copy)]
+pub struct GameDirectGroup {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub processes: &'static [&'static str],
+    pub domains: &'static [&'static str],
+}
+
+/// Curated built-in presets for game accelerators and kernel anti-cheat services.
+/// Domains are intentionally scoped to dedicated control/verification subdomains
+/// so general store/web browsing (e.g. `ea.com`) continues following normal rules.
+pub const GAME_DIRECT_GROUPS: &[GameDirectGroup] = &[
+    GameDirectGroup {
+        id: "accelerators",
+        name: "Game Accelerators",
+        processes: &[
+            // Leigod (雷神)
+            "leigod.exe",
+            "leigod_launcher.exe",
+            "leigod_acc.exe",
+            "networktunnel_proxy.exe",
+            "nn.exe",
+            // NetEase UU (网易 UU)
+            "uu.exe",
+            "uu_launcher.exe",
+            "uubooster.exe",
+            "uu_network.exe",
+            "uunet.exe",
+            // Qiyou (奇游)
+            "qiyou.exe",
+            "qiyouaccelerator.exe",
+            "qeeyou.exe",
+            "qiyouservice.exe",
+            // Xunyou (迅游)
+            "xunyou.exe",
+            "xunyouservice.exe",
+            "xunyou_accel.exe",
+            // Tencent / biubiu
+            "qqaccelerator.exe",
+            "tgp_daemon.exe",
+            "biubiu.exe",
+            "biubiuaccelerator.exe",
+        ],
+        domains: &[
+            "leigod.com",
+            "nn.com",
+            "uu.163.com",
+            "qiyou.cn",
+            "qeeyou.cn",
+            "xunyou.com",
+            "biubiu001.com",
+        ],
+    },
+    GameDirectGroup {
+        id: "ea_anticheat",
+        name: "EA Javelin AntiCheat",
+        processes: &[
+            "EAAntiCheat.GameService.exe",
+            "EAAntiCheat.GameServiceLauncher.exe",
+            "EAAntiCheat.Installer.exe",
+            "EAAntiCheat.exe",
+        ],
+        domains: &[
+            "anticheat.ea.com",
+            "javelin.ea.com",
+            "eaanticheat.ea.com",
+        ],
+    },
+    GameDirectGroup {
+        id: "eac",
+        name: "Easy Anti-Cheat (EAC)",
+        processes: &[
+            "EasyAntiCheat.exe",
+            "EasyAntiCheat_EOS.exe",
+            "EasyAntiCheat_Setup.exe",
+        ],
+        domains: &[
+            "easyanticheat.net",
+            "easy.ac",
+            "eac-cdn.com",
+        ],
+    },
+    GameDirectGroup {
+        id: "battleye",
+        name: "BattlEye",
+        processes: &[
+            "BEService.exe",
+            "BEService_x64.exe",
+            "BEDaisy.exe",
+            "BEClient_x64.exe",
+        ],
+        domains: &[
+            "battleye.com",
+        ],
+    },
+    GameDirectGroup {
+        id: "vanguard",
+        name: "Riot Vanguard",
+        processes: &[
+            "vgc.exe",
+            "vgtray.exe",
+        ],
+        domains: &[
+            "anticheat.riotgames.com",
+        ],
+    },
+    GameDirectGroup {
+        id: "ace",
+        name: "Tencent ACE",
+        processes: &[
+            "SGuard64.exe",
+            "SGuardSvc64.exe",
+            "SGuardUpdate64.exe",
+            "AntiCheatExpert.exe",
+            "ACE-Tray.exe",
+            "ACE-Guard.exe",
+        ],
+        domains: &[
+            "anticheatexpert.com",
+        ],
+    },
+];
+
+/// Parses newline-separated process or domain entries, skipping blanks and `#`/`//` comments.
+pub fn parse_direct_lines(text: &str, strip_dots: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let mut s = raw.trim();
+        if s.is_empty() || s.starts_with('#') || s.starts_with("//") {
+            continue;
+        }
+        if let Some((before, _)) = s.split_once(" #") {
+            s = before.trim();
+        }
+        if strip_dots {
+            s = s.trim_start_matches('.').trim_end_matches('.');
+        }
+        if !s.is_empty() {
+            out.push(s.to_string());
+        }
+    }
+    out
+}
+
+/// Returns deduplicated `(process_names, domain_suffixes)` active for the game direct
+/// bypass. Returns empty vectors when `settings.game_direct_bypass` is disabled.
+pub fn active_game_direct_lists(settings: &crate::model::Settings) -> (Vec<String>, Vec<String>) {
+    if !settings.game_direct_bypass {
+        return (Vec::new(), Vec::new());
+    }
+    let disabled: std::collections::HashSet<String> = settings
+        .game_direct_disabled_groups
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let mut seen_proc = std::collections::HashSet::new();
+    let mut seen_dom = std::collections::HashSet::new();
+    let mut procs = Vec::new();
+    let mut doms = Vec::new();
+
+    for g in GAME_DIRECT_GROUPS {
+        if disabled.contains(&g.id.to_ascii_lowercase()) {
+            continue;
+        }
+        for &p in g.processes {
+            if seen_proc.insert(p.to_ascii_lowercase()) {
+                procs.push(p.to_string());
+            }
+        }
+        for &d in g.domains {
+            let clean = d.trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase();
+            if !clean.is_empty() && seen_dom.insert(clean.clone()) {
+                doms.push(clean);
+            }
+        }
+    }
+    for p in parse_direct_lines(&settings.game_direct_extra_processes, false) {
+        if seen_proc.insert(p.to_ascii_lowercase()) {
+            procs.push(p);
+        }
+    }
+    for d in parse_direct_lines(&settings.game_direct_extra_domains, true) {
+        let clean = d.to_ascii_lowercase();
+        if seen_dom.insert(clean.clone()) {
+            doms.push(clean);
+        }
+    }
+    (procs, doms)
+}
+
 /// One-click routing profile presets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuleProfile {
@@ -1423,6 +1615,33 @@ pub fn match_rule_query(
                 target: "direct".into(),
                 approximate: false,
             });
+        }
+    }
+
+    // 1b. Game accelerator & anti-cheat direct bypass (Rule mode, ahead of Custom Rules).
+    if settings.game_direct_bypass && settings.mode == crate::model::ProxyMode::Rule {
+        let (game_procs, game_doms) = active_game_direct_lists(settings);
+        if let Some(proc_name) = process.as_deref() {
+            if let Some(hit) = game_procs.iter().find(|p| p.eq_ignore_ascii_case(proc_name)) {
+                return Some(RuleMatchResult {
+                    query: raw.to_string(),
+                    layer: RuleMatchLayer::BuiltIn { name: "Game direct".into() },
+                    rule: format!("PROCESS-NAME,{hit}"),
+                    target: "direct".into(),
+                    approximate: false,
+                });
+            }
+        }
+        if let Some(d) = domain.as_deref() {
+            if let Some(hit) = game_doms.iter().find(|s| domain_matches_suffix(d, s)) {
+                return Some(RuleMatchResult {
+                    query: raw.to_string(),
+                    layer: RuleMatchLayer::BuiltIn { name: "Game direct".into() },
+                    rule: format!("DOMAIN-SUFFIX,{hit}"),
+                    target: "direct".into(),
+                    approximate: false,
+                });
+            }
         }
     }
 
@@ -2155,5 +2374,36 @@ custom_proxy_group=🔁 成环`select`[]🔁 成环
         let parsed5 = parse_custom_rule_list(&ungrouped);
         assert_eq!(parsed5.len(), 5);
         assert!(parsed5.iter().find(|r| r.value == "jira.local").unwrap().group.is_none());
+    }
+
+    #[test]
+    fn game_direct_matcher_beats_custom_rules_in_rule_mode_only() {
+        let mut s = crate::model::Settings::default();
+        s.bypass_cn = false;
+        s.custom_rules = "DOMAIN-SUFFIX,ea.com,proxy\nPROCESS-NAME,leigod.exe,proxy".into();
+        s.game_direct_bypass = true;
+        s.game_direct_extra_processes = "r5apex_dx12.exe".into();
+        let dir = std::env::temp_dir();
+
+        // In Rule mode, anti-cheat subdomain & booster process beat broad custom rules.
+        let m_ac = match_rule_query("api.anticheat.ea.com", &s, &[], &[], &dir, |_| false).unwrap();
+        assert_eq!(m_ac.target, "direct");
+        assert_eq!(m_ac.layer, RuleMatchLayer::BuiltIn { name: "Game direct".into() });
+
+        let m_proc = match_rule_query("EAAntiCheat.GameService.exe", &s, &[], &[], &dir, |_| false).unwrap();
+        assert_eq!(m_proc.target, "direct");
+
+        let m_extra = match_rule_query("r5apex_dx12.exe", &s, &[], &[], &dir, |_| false).unwrap();
+        assert_eq!(m_extra.target, "direct");
+
+        // Regular ea.com store domain still hits the user's Custom Rule -> proxy.
+        let m_store = match_rule_query("www.ea.com", &s, &[], &[], &dir, |_| false).unwrap();
+        assert_eq!(m_store.target, "proxy");
+        assert!(matches!(m_store.layer, RuleMatchLayer::CustomRule { .. }));
+
+        // In Global mode, game direct bypass does NOT intercept.
+        s.mode = crate::model::ProxyMode::Global;
+        let m_global = match_rule_query("leigod.exe", &s, &[], &[], &dir, |_| false).unwrap();
+        assert_eq!(m_global.target, "proxy");
     }
 }

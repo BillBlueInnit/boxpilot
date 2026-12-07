@@ -1756,6 +1756,7 @@ impl Render for RuleTesterView {
                     RuleMatchLayer::CustomRule { line_index } => t!("rules.match_custom", line_index + 1),
                     RuleMatchLayer::CustomGroup { name, .. } => t!("rules.match_custom_group", name),
                     RuleMatchLayer::RuleSet { name, .. } => t!("rules.match_ruleset", outbound_label(name)),
+                    RuleMatchLayer::BuiltIn { name } if name == "Game direct" => t!("set.game_direct").to_string(),
                     RuleMatchLayer::BuiltIn { .. } => t!("rules.match_builtin").to_string(),
                     RuleMatchLayer::Fallback => t!("rules.match_fallback").to_string(),
                 };

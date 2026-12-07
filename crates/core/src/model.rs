@@ -249,6 +249,16 @@ pub struct Settings {
     pub tun_stack: TunStack,
     pub tun_strict_route: bool,
     pub tun_mtu: u32,
+    /// Keep TUN running while routing game accelerators & kernel anti-cheat
+    /// processes/domains directly (and relaxing `strict_route` + excluding
+    /// private/CGNAT subnets for split-tunnel booster TUN coexistence).
+    pub game_direct_bypass: bool,
+    /// Built-in game direct preset group IDs explicitly unchecked by the user.
+    pub game_direct_disabled_groups: Vec<String>,
+    /// Extra process names (one per line) added to the game direct list.
+    pub game_direct_extra_processes: String,
+    /// Extra domain suffixes (one per line) added to the game direct list.
+    pub game_direct_extra_domains: String,
     /// UDP (games, calls, QUIC) through the proxy; off sends it direct.
     pub proxy_udp: bool,
     /// Reject QUIC so apps fall back to TCP (HTTP/3 over a weak UDP path stalls).
@@ -354,6 +364,10 @@ impl Default for Settings {
             tun_stack: TunStack::Mixed,
             tun_strict_route: true,
             tun_mtu: 9000,
+            game_direct_bypass: false,
+            game_direct_disabled_groups: Vec::new(),
+            game_direct_extra_processes: String::new(),
+            game_direct_extra_domains: String::new(),
             mode: ProxyMode::Rule,
             dns_remote: "https://1.1.1.1/dns-query".into(),
             dns_direct: "https://223.5.5.5/dns-query".into(),

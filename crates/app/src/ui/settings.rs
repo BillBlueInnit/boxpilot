@@ -1,12 +1,21 @@
+use std::collections::HashSet;
+
 use boxpilot_core::CoreDownloadState;
 use boxpilot_core::model::{Accent, Backdrop, GpuPreference, Language, Settings, ThemePref, TunStack, UiFont, UpdateMode};
+use boxpilot_core::rules::{GAME_DIRECT_GROUPS, GameDirectGroup};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClipboardItem, Context, Entity, Focusable as _, FontWeight, SharedString, Subscription, Window, div};
+use gpui_kit::{
+    App, ClipboardItem, Context, Entity, Focusable as _, FontWeight, ScrollHandle, SharedString, Subscription, Window,
+    div, rems,
+};
 
+use super::smooth_scroll;
 use super::widgets::*;
 use crate::state::AppState;
 use crate::t;
@@ -568,6 +577,184 @@ impl SettingsPage {
     }
 }
 
+fn game_direct_group_label(id: &str) -> &'static str {
+    match id {
+        "accelerators" => t!("game_direct.group.accelerators"),
+        "ea_anticheat" => t!("game_direct.group.ea_anticheat"),
+        "eac" => t!("game_direct.group.eac"),
+        "battleye" => t!("game_direct.group.battleye"),
+        "vanguard" => t!("game_direct.group.vanguard"),
+        "ace" => t!("game_direct.group.ace"),
+        _ => "",
+    }
+}
+
+fn game_direct_group_summary(g: &GameDirectGroup) -> String {
+    let take_some = |items: &[&str], limit: usize| -> String {
+        if items.len() <= limit {
+            items.join(", ")
+        } else {
+            format!("{}, … (+{})", items[..limit].join(", "), items.len() - limit)
+        }
+    };
+    let procs = take_some(g.processes, 4);
+    let doms = take_some(g.domains, 3);
+    if doms.is_empty() {
+        procs
+    } else {
+        format!("{procs} · {doms}")
+    }
+}
+
+struct GameDirectEditor {
+    disabled_groups: HashSet<String>,
+    extra_processes: Entity<TextareaState>,
+    extra_domains: Entity<TextareaState>,
+    scroll: ScrollHandle,
+}
+
+impl GameDirectEditor {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let s = AppState::engine(cx).settings();
+        let disabled_groups = s
+            .game_direct_disabled_groups
+            .into_iter()
+            .map(|id| id.to_ascii_lowercase())
+            .collect();
+        let extra_processes = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("r5apex_dx12.exe")
+                .default_value(s.game_direct_extra_processes)
+        });
+        let extra_domains = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("anticheat.example.com")
+                .default_value(s.game_direct_extra_domains)
+        });
+        Self { disabled_groups, extra_processes, extra_domains, scroll: ScrollHandle::new() }
+    }
+
+    fn save(&self, cx: &App) {
+        let mut disabled: Vec<String> = self.disabled_groups.iter().cloned().collect();
+        disabled.sort();
+        let extra_procs = self.extra_processes.read(cx).value().to_string();
+        let extra_doms = self.extra_domains.read(cx).value().to_string();
+        AppState::engine(cx).update_settings(move |s| {
+            s.game_direct_disabled_groups = disabled;
+            s.game_direct_extra_processes = extra_procs;
+            s.game_direct_extra_domains = extra_doms;
+        });
+    }
+}
+
+impl Render for GameDirectEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let muted = t.muted_foreground;
+        let max_h = (window.viewport_size().height - dp(220.)).clamp(dp(240.), dp(500.));
+        let this = cx.entity().downgrade();
+
+        let presets = v_flex().gap_2().children(GAME_DIRECT_GROUPS.iter().map(|g| {
+            let id = g.id.to_string();
+            let checked = !self.disabled_groups.contains(&id);
+            let label = game_direct_group_label(g.id);
+            let label = if label.is_empty() { g.name } else { label };
+            let summary = game_direct_group_summary(g);
+            let this = this.clone();
+            v_flex()
+                .gap_0p5()
+                .child(
+                    Checkbox::new(SharedString::from(format!("gd-grp-{}", g.id)))
+                        .label(label)
+                        .checked(checked)
+                        .on_click(move |v: &bool, _, cx| {
+                            let id = id.clone();
+                            let _ = this.update(cx, |ed, cx| {
+                                if *v {
+                                    ed.disabled_groups.remove(&id);
+                                } else {
+                                    ed.disabled_groups.insert(id);
+                                }
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(div().pl(dp(24.)).text_xs().text_color(muted).child(summary))
+        }));
+
+        let body = v_flex()
+            .gap_3()
+            .pr_2()
+            .child(div().text_xs().text_color(muted).child(t!("game_direct.subtitle")))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("game_direct.builtin")))
+                    .child(presets),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("game_direct.extra_procs")))
+                    .child(div().text_xs().text_color(muted).child(t!("game_direct.extra_procs_hint")))
+                    .child(blur_on_outside_click(
+                        &self.extra_processes,
+                        Textarea::new(&self.extra_processes).h(dp(88.)),
+                        cx,
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("game_direct.extra_domains")))
+                    .child(div().text_xs().text_color(muted).child(t!("game_direct.extra_domains_hint")))
+                    .child(blur_on_outside_click(
+                        &self.extra_domains,
+                        Textarea::new(&self.extra_domains).h(dp(88.)),
+                        cx,
+                    )),
+            );
+
+        smooth_scroll::with_scrollbar(
+            "gd-scroll-bar",
+            &self.scroll,
+            smooth_scroll::smooth_scroll(
+                "gd-scroll-smooth",
+                &self.scroll,
+                div()
+                    .id("gd-scroll-body")
+                    .max_h(max_h)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(body),
+            ),
+        )
+    }
+}
+
+fn open_game_direct_dialog(window: &mut Window, cx: &mut App) {
+    let editor = cx.new(|cx| GameDirectEditor::new(window, cx));
+    window.open_dialog(cx, move |dialog, _, _| {
+        let editor_save = editor.clone();
+        dialog
+            .title(t!("game_direct.title"))
+            .w(dp(540.))
+            .child(editor.clone())
+            .footer(
+                DialogFooter::new().child(super::cancel_button()).child(
+                    btn("gd-save")
+                        .primary()
+                        .label(t!("btn.save"))
+                        .on_click(move |_, window, cx| {
+                            editor_save.read(cx).save(cx);
+                            window.close_dialog(cx);
+                            super::toast::success(t!("game_direct.saved"), window, cx);
+                        }),
+                ),
+            )
+    });
+}
+
 /// Asks what to reset (everything is ticked), then wipes it and restarts.
 fn open_reset_dialog(window: &mut Window, cx: &mut App) {
     use boxpilot_core::ResetScope;
@@ -788,7 +975,64 @@ impl Render for SettingsPage {
                     ),
                     cx,
                 ))
-                .child(switch_row("strict", t!("set.strict"), t!("set.strict_desc"), s.tun_strict_route, e, |s, v| s.tun_strict_route = v, cx))
+                .child(switch_row(
+                    "strict",
+                    t!("set.strict"),
+                    if s.game_direct_bypass && s.tun_strict_route { t!("set.strict_relaxed") } else { t!("set.strict_desc") },
+                    s.tun_strict_route,
+                    e,
+                    |s, v| s.tun_strict_route = v,
+                    cx,
+                ))
+                .child(setting_row(
+                    t!("set.game_direct"),
+                    Some(t!("set.game_direct_desc")),
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            btn("game-direct-edit")
+                                .small()
+                                .label(t!("btn.manage_list"))
+                                .on_click(|_, window, cx| open_game_direct_dialog(window, cx)),
+                        )
+                        .child(
+                            Toggle::new("game-direct")
+                                .checked(s.game_direct_bypass)
+                                .on_change({
+                                    let e = e.clone();
+                                    move |v, _, _| e.update_settings(|s| s.game_direct_bypass = *v)
+                                }),
+                        ),
+                    cx,
+                ))
+                .when(s.game_direct_bypass, |d| {
+                    let t = cx.theme();
+                    d.child(
+                        h_flex()
+                            .items_start()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .my_1()
+                            .rounded(t.radius)
+                            .bg(t.warning.opacity(0.10))
+                            .border_1()
+                            .border_color(t.warning.opacity(0.24))
+                            .text_xs()
+                            .line_height(rems(1.15))
+                            .text_color(t.warning)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .h(rems(1.15))
+                                    .flex()
+                                    .items_center()
+                                    .child(gpui_kit::component::Icon::new(IconName::TriangleAlert).xsmall()),
+                            )
+                            .child(div().flex_1().min_w_0().child(t!("set.game_direct_warn"))),
+                    )
+                })
                 .child(setting_row(t!("set.mtu"), None, self.input(F::TunMtu), cx))
                 .into_any_element(),
             card(cx)

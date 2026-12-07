@@ -485,15 +485,32 @@ fn build_inbounds(s: &Settings) -> Vec<Value> {
         if s.ipv6 {
             address.push("fdfe:dcba:9876::1/126");
         }
+        let strict_route = s.tun_strict_route && !s.game_direct_bypass;
         let mut tun = json!({
             "type": "tun",
             "tag": "tun-in",
             "address": address,
             "mtu": s.tun_mtu,
             "auto_route": true,
-            "strict_route": s.tun_strict_route,
+            "strict_route": strict_route,
             "stack": s.tun_stack.as_str(),
         });
+        if s.game_direct_bypass {
+            // Exclude private / CGNAT / link-local ranges from TUN routing so
+            // split-tunnel game accelerator virtual adapters coexist cleanly
+            // (keeps 172.19.0.1/30 & TUN_DNS untouched on the TUN interface).
+            let mut exclude = vec![
+                "10.0.0.0/8",
+                "100.64.0.0/10",
+                "169.254.0.0/16",
+                "192.168.0.0/16",
+            ];
+            if s.ipv6 {
+                exclude.push("fc00::/7");
+                exclude.push("fe80::/10");
+            }
+            tun["route_exclude_address"] = json!(exclude);
+        }
         // Apple systems only take `utunN` names; sing-box picks a free one there.
         if !cfg!(any(target_os = "macos", target_os = "ios")) {
             tun["interface_name"] = json!("BoxPilot");
@@ -608,6 +625,16 @@ fn build_route(s: &Settings, rs: &mut RuleSets, custom: Vec<Value>) -> Value {
         json!({ "clash_mode": "Direct", "outbound": TAG_DIRECT }),
         json!({ "clash_mode": "Global", "outbound": TAG_PROXY }),
     ]);
+    // Rule-mode game accelerator & kernel anti-cheat direct bypass: sits after
+    // Global (so Global mode still proxies everything) and before Custom Rules
+    // (so broad custom domain rules cannot accidentally hijack anti-cheats).
+    let (game_procs, game_doms) = crate::rules::active_game_direct_lists(s);
+    if !game_procs.is_empty() {
+        rules.push(json!({ "process_name": game_procs, "outbound": TAG_DIRECT }));
+    }
+    if !game_doms.is_empty() {
+        rules.push(json!({ "domain_suffix": game_doms, "outbound": TAG_DIRECT }));
+    }
     rules.extend(custom);
     if s.block_ads {
         if let Some(ads) = rs.geosite("category-ads-all") {
@@ -645,6 +672,16 @@ fn build_dns(s: &Settings, rs: &mut RuleSets, proxy_dns_sets: &[String]) -> Valu
         json!({ "clash_mode": "Direct", "server": "dns-direct" }),
         json!({ "clash_mode": "Global", "server": "dns-remote" }),
     ];
+    // Route game accelerator & anti-cheat DNS directly (ahead of FakeIP) so
+    // both direct process lookups and Windows Dnscache (svchost.exe) queries
+    // resolve real IPs for split-tunnel boosters and anti-cheat checks.
+    let (game_procs, game_doms) = crate::rules::active_game_direct_lists(s);
+    if !game_procs.is_empty() {
+        rules.push(json!({ "process_name": game_procs, "server": "dns-direct" }));
+    }
+    if !game_doms.is_empty() {
+        rules.push(json!({ "domain_suffix": game_doms, "server": "dns-direct" }));
+    }
     if s.block_ads {
         if let Some(ads) = rs.geosite("category-ads-all") {
             rules.push(json!({ "rule_set": [ads], "action": "reject" }));
@@ -1202,5 +1239,87 @@ DOMAIN-SUFFIX,paused.test,reject
         assert_eq!(rules[p_ai]["outbound"], "My AI");
         // Disabled group rules are omitted.
         assert!(pos("paused.test").is_none());
+    }
+
+    #[test]
+    fn game_direct_bypass_relaxes_strict_route_and_injects_route_and_dns_rules() {
+        let mut s = Settings::default();
+        s.tun_enabled = true;
+        s.tun_strict_route = true;
+        s.fake_ip = true;
+        s.bypass_cn = false;
+        s.custom_rules = "DOMAIN-SUFFIX,ea.com,proxy".into();
+
+        // Disabled by default: strict_route stays true, no route_exclude_address, no game rules.
+        let off = build_config(&BuildInput {
+            settings: &s,
+            groups: vec![],
+            version: CoreVersion { major: 1, minor: 14, patch: 4 },
+            rule_set_dir: None,
+            providers: &[],
+            custom_groups: &[],
+        });
+        let tun_off = off.config["inbounds"].as_array().unwrap().iter().find(|i| i["type"] == "tun").unwrap();
+        assert_eq!(tun_off["strict_route"], json!(true));
+        assert!(tun_off.get("route_exclude_address").is_none());
+
+        // Enabled: relaxes strict_route, adds private/CGNAT route_exclude_address,
+        // inserts process & domain direct rules after Global and ahead of Custom Rules & FakeIP.
+        s.game_direct_bypass = true;
+        s.game_direct_disabled_groups = vec!["vanguard".into()];
+        s.game_direct_extra_processes = "# my game\nr5apex_dx12.exe\n".into();
+        s.game_direct_extra_domains = ".custom-ac.example\n".into();
+
+        let on = build_config(&BuildInput {
+            settings: &s,
+            groups: vec![],
+            version: CoreVersion { major: 1, minor: 14, patch: 4 },
+            rule_set_dir: None,
+            providers: &[],
+            custom_groups: &[],
+        });
+        let tun = on.config["inbounds"].as_array().unwrap().iter().find(|i| i["type"] == "tun").unwrap();
+        assert_eq!(tun["strict_route"], json!(false));
+        let excluded = tun["route_exclude_address"].as_array().unwrap();
+        assert!(excluded.contains(&json!("10.0.0.0/8")));
+        assert!(excluded.contains(&json!("100.64.0.0/10")));
+        assert!(excluded.contains(&json!("192.168.0.0/16")));
+        assert!(!excluded.contains(&json!("172.16.0.0/12")));
+
+        let route_rules = on.config["route"]["rules"].as_array().unwrap();
+        let pos_global = route_rules.iter().position(|r| r["clash_mode"] == "Global").unwrap();
+        let pos_proc = route_rules.iter().position(|r| {
+            r["outbound"] == "direct"
+                && r["process_name"].as_array().is_some_and(|a| a.contains(&json!("EAAntiCheat.GameService.exe")))
+        }).unwrap();
+        let pos_dom = route_rules.iter().position(|r| {
+            r["outbound"] == "direct"
+                && r["domain_suffix"].as_array().is_some_and(|a| a.contains(&json!("anticheat.ea.com")))
+        }).unwrap();
+        let pos_custom = route_rules.iter().position(|r| r["domain_suffix"][0] == "ea.com").unwrap();
+        assert!(pos_global < pos_proc && pos_proc < pos_dom && pos_dom < pos_custom);
+
+        let procs = route_rules[pos_proc]["process_name"].as_array().unwrap();
+        assert!(procs.contains(&json!("leigod.exe")));
+        assert!(procs.contains(&json!("networktunnel_proxy.exe")));
+        assert!(procs.contains(&json!("r5apex_dx12.exe")));
+        assert!(!procs.contains(&json!("vgc.exe")));
+
+        let doms = route_rules[pos_dom]["domain_suffix"].as_array().unwrap();
+        assert!(doms.contains(&json!("custom-ac.example")));
+        assert!(!doms.contains(&json!("anticheat.riotgames.com")));
+
+        let dns_rules = on.config["dns"]["rules"].as_array().unwrap();
+        let dns_global = dns_rules.iter().position(|r| r["clash_mode"] == "Global").unwrap();
+        let dns_proc = dns_rules.iter().position(|r| {
+            r["server"] == "dns-direct"
+                && r["process_name"].as_array().is_some_and(|a| a.contains(&json!("EAAntiCheat.GameService.exe")))
+        }).unwrap();
+        let dns_dom = dns_rules.iter().position(|r| {
+            r["server"] == "dns-direct"
+                && r["domain_suffix"].as_array().is_some_and(|a| a.contains(&json!("anticheat.ea.com")))
+        }).unwrap();
+        let dns_fakeip = dns_rules.iter().position(|r| r["server"] == "dns-fakeip").unwrap();
+        assert!(dns_global < dns_proc && dns_proc < dns_dom && dns_dom < dns_fakeip);
     }
 }
