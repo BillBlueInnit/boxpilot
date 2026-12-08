@@ -378,7 +378,7 @@ mod imp {
             .and_then(|k| k.get_raw_value("AccentPalette"))
             .ok()?;
         // Eight RGBA entries: Light3, Light2, Light1, Accent, Dark1, Dark2, Dark3, unused.
-        let c = raw.bytes.chunks_exact(4).nth(if dark { 1 } else { 4 })?;
+        let c = raw.bytes.as_chunks::<4>().0.get(if dark { 1 } else { 4 })?;
         Some(u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2]))
     }
 
@@ -629,10 +629,10 @@ mod imp {
             else {
                 continue;
             };
-            if let Ok(ip) = ip.trim().split('%').next().unwrap_or_default().parse() {
-                if !servers.contains(&ip) {
-                    servers.push(ip);
-                }
+            if let Ok(ip) = ip.trim().split('%').next().unwrap_or_default().parse()
+                && !servers.contains(&ip)
+            {
+                servers.push(ip);
             }
         }
         servers
@@ -863,25 +863,22 @@ mod imp {
         }
 
         // Tier 2: `lsof` fallback (kernel-ABI-independent, covers any XNU layout change).
-        if unresolved {
-            if let Ok(out) = run("/usr/sbin/lsof", &["-nP", "-F", "pcn", "-iTCP", "-iUDP"])
+        if unresolved
+            && let Ok(out) = run("/usr/sbin/lsof", &["-nP", "-F", "pcn", "-iTCP", "-iUDP"])
                 .or_else(|_| run("lsof", &["-nP", "-F", "pcn", "-iTCP", "-iUDP"]))
-            {
-                let entries = super::darwin_proc::parse_lsof(&out);
-                for c in conns.iter_mut() {
-                    if !c.process().is_empty() {
-                        continue;
-                    }
-                    let Ok(src_port) = c.metadata.source_port.parse::<u16>() else {
-                        continue;
-                    };
-                    let src_ip: Option<IpAddr> = c.metadata.source_ip.parse().ok();
-                    if let Some((pid, cmd)) =
-                        super::darwin_proc::match_lsof(&entries, src_ip, src_port)
-                    {
-                        c.metadata.process_path =
-                            resolve_pid(pid).unwrap_or_else(|| cmd.to_string());
-                    }
+        {
+            let entries = super::darwin_proc::parse_lsof(&out);
+            for c in conns.iter_mut() {
+                if !c.process().is_empty() {
+                    continue;
+                }
+                let Ok(src_port) = c.metadata.source_port.parse::<u16>() else {
+                    continue;
+                };
+                let src_ip: Option<IpAddr> = c.metadata.source_ip.parse().ok();
+                if let Some((pid, cmd)) = super::darwin_proc::match_lsof(&entries, src_ip, src_port)
+                {
+                    c.metadata.process_path = resolve_pid(pid).unwrap_or_else(|| cmd.to_string());
                 }
             }
         }
@@ -943,12 +940,12 @@ mod imp {
                 buf.len() as u32,
             )
         };
-        if n > 0 {
-            if let Ok(s) = std::str::from_utf8(&buf[..n as usize]) {
-                let s = s.trim_end_matches('\0');
-                if !s.is_empty() {
-                    return Some(s.to_string());
-                }
+        if n > 0
+            && let Ok(s) = std::str::from_utf8(&buf[..n as usize])
+        {
+            let s = s.trim_end_matches('\0');
+            if !s.is_empty() {
+                return Some(s.to_string());
             }
         }
         let mut name_buf = [0u8; 256];
@@ -959,12 +956,12 @@ mod imp {
                 name_buf.len() as u32,
             )
         };
-        if n > 0 {
-            if let Ok(s) = std::str::from_utf8(&name_buf[..n as usize]) {
-                let s = s.trim_end_matches('\0');
-                if !s.is_empty() {
-                    return Some(s.to_string());
-                }
+        if n > 0
+            && let Ok(s) = std::str::from_utf8(&name_buf[..n as usize])
+        {
+            let s = s.trim_end_matches('\0');
+            if !s.is_empty() {
+                return Some(s.to_string());
             }
         }
         None
@@ -1406,10 +1403,10 @@ mod imp {
 
     pub fn ui_locale() -> String {
         #[cfg(target_os = "macos")]
-        if let Ok(out) = run("defaults", &["read", "-g", "AppleLanguages"]) {
-            if let Some(first) = out.split('"').nth(1) {
-                return first.to_string();
-            }
+        if let Ok(out) = run("defaults", &["read", "-g", "AppleLanguages"])
+            && let Some(first) = out.split('"').nth(1)
+        {
+            return first.to_string();
         }
         ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
@@ -1656,22 +1653,20 @@ mod darwin_proc {
                     }
                     pending_inpcb = parse_inpcb(rec);
                 }
-                XSO_SOCKET => {
-                    if rec.len() >= XSOCKET_MIN_LEN {
-                        let pid = u32::from_ne_bytes([
-                            rec[XSOCKET_LAST_PID],
-                            rec[XSOCKET_LAST_PID + 1],
-                            rec[XSOCKET_LAST_PID + 2],
-                            rec[XSOCKET_LAST_PID + 3],
-                        ]);
-                        let epid = u32::from_ne_bytes([
-                            rec[XSOCKET_EFFECTIVE_PID],
-                            rec[XSOCKET_EFFECTIVE_PID + 1],
-                            rec[XSOCKET_EFFECTIVE_PID + 2],
-                            rec[XSOCKET_EFFECTIVE_PID + 3],
-                        ]);
-                        pending_pids = Some((pid, epid));
-                    }
+                XSO_SOCKET if rec.len() >= XSOCKET_MIN_LEN => {
+                    let pid = u32::from_ne_bytes([
+                        rec[XSOCKET_LAST_PID],
+                        rec[XSOCKET_LAST_PID + 1],
+                        rec[XSOCKET_LAST_PID + 2],
+                        rec[XSOCKET_LAST_PID + 3],
+                    ]);
+                    let epid = u32::from_ne_bytes([
+                        rec[XSOCKET_EFFECTIVE_PID],
+                        rec[XSOCKET_EFFECTIVE_PID + 1],
+                        rec[XSOCKET_EFFECTIVE_PID + 2],
+                        rec[XSOCKET_EFFECTIVE_PID + 3],
+                    ]);
+                    pending_pids = Some((pid, epid));
                 }
                 _ => {}
             }
@@ -1696,10 +1691,12 @@ mod darwin_proc {
             if e.local_port != src_port {
                 continue;
             }
-            if let (Some(si), Some(di), Some(dp)) = (src_ip, dst_ip, dst_port) {
-                if e.local_addr == si && e.remote_addr == di && e.remote_port == dp {
-                    return Some(e);
-                }
+            if let (Some(si), Some(di), Some(dp)) = (src_ip, dst_ip, dst_port)
+                && e.local_addr == si
+                && e.remote_addr == di
+                && e.remote_port == dp
+            {
+                return Some(e);
             }
             if local_match.is_none() && src_ip.is_some_and(|si| e.local_addr == si) {
                 local_match = Some(e);
@@ -1724,14 +1721,15 @@ mod darwin_proc {
         let mut out = Vec::with_capacity(bytes.len());
         let mut i = 0;
         while i < bytes.len() {
-            if bytes[i] == b'\\' && i + 3 < bytes.len() && bytes[i + 1] == b'x' {
-                if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 4]) {
-                    if let Ok(val) = u8::from_str_radix(hex, 16) {
-                        out.push(val);
-                        i += 4;
-                        continue;
-                    }
-                }
+            if bytes[i] == b'\\'
+                && i + 3 < bytes.len()
+                && bytes[i + 1] == b'x'
+                && let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 4])
+                && let Ok(val) = u8::from_str_radix(hex, 16)
+            {
+                out.push(val);
+                i += 4;
+                continue;
             }
             out.push(bytes[i]);
             i += 1;

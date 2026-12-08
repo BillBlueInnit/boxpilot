@@ -272,10 +272,10 @@ fn detect(source: &str, data: &[u8]) -> RuleFormat {
     if trimmed.starts_with('{') {
         return RuleFormat::SingBoxSource;
     }
-    if path.contains("ipcidr") || path.contains("/ip/") {
-        if !trimmed.lines().any(|l| l.contains(',')) {
-            return RuleFormat::ClashIpCidr;
-        }
+    if (path.contains("ipcidr") || path.contains("/ip/"))
+        && !trimmed.lines().any(|l| l.contains(','))
+    {
+        return RuleFormat::ClashIpCidr;
     }
     // A list without any `TYPE,` prefix is a plain domain or CIDR list.
     let entries: Vec<&str> = trimmed
@@ -1608,16 +1608,14 @@ pub fn rename_custom_rule_group_in_text(
             }
             continue;
         }
-        if in_group {
-            if let Some(t) = new_target.map(str::trim).filter(|t| !t.is_empty()) {
-                let trimmed = line.trim();
-                let is_rule = !trimmed.is_empty()
-                    && (trimmed.starts_with(DISABLED_PREFIX)
-                        || (!trimmed.starts_with('#') && !trimmed.starts_with("//")));
-                if is_rule {
-                    *line = replace_rule_line_target(line, t);
-                    changed = true;
-                }
+        if in_group && let Some(t) = new_target.map(str::trim).filter(|t| !t.is_empty()) {
+            let trimmed = line.trim();
+            let is_rule = !trimmed.is_empty()
+                && (trimmed.starts_with(DISABLED_PREFIX)
+                    || (!trimmed.starts_with('#') && !trimmed.starts_with("//")));
+            if is_rule {
+                *line = replace_rule_line_target(line, t);
+                changed = true;
             }
         }
     }
@@ -1719,49 +1717,48 @@ pub fn match_rule_query(
     let (domain, ip, port, process) = parse_test_query(raw);
 
     // 1. Private IP always goes direct.
-    if let Some(addr) = ip {
-        if is_private_ip(addr) {
-            return Some(RuleMatchResult {
-                query: raw.to_string(),
-                layer: RuleMatchLayer::PrivateIp,
-                rule: "ip_is_private".into(),
-                target: "direct".into(),
-                approximate: false,
-            });
-        }
+    if let Some(addr) = ip
+        && is_private_ip(addr)
+    {
+        return Some(RuleMatchResult {
+            query: raw.to_string(),
+            layer: RuleMatchLayer::PrivateIp,
+            rule: "ip_is_private".into(),
+            target: "direct".into(),
+            approximate: false,
+        });
     }
 
     // 1b. Game accelerator & anti-cheat direct bypass (Rule mode, ahead of Custom Rules).
     if settings.game_direct_bypass && settings.mode == crate::model::ProxyMode::Rule {
         let (game_procs, game_doms) = active_game_direct_lists(settings);
-        if let Some(proc_name) = process.as_deref() {
-            if let Some(hit) = game_procs
+        if let Some(proc_name) = process.as_deref()
+            && let Some(hit) = game_procs
                 .iter()
                 .find(|p| p.eq_ignore_ascii_case(proc_name))
-            {
-                return Some(RuleMatchResult {
-                    query: raw.to_string(),
-                    layer: RuleMatchLayer::BuiltIn {
-                        name: "Game direct".into(),
-                    },
-                    rule: format!("PROCESS-NAME,{hit}"),
-                    target: "direct".into(),
-                    approximate: false,
-                });
-            }
+        {
+            return Some(RuleMatchResult {
+                query: raw.to_string(),
+                layer: RuleMatchLayer::BuiltIn {
+                    name: "Game direct".into(),
+                },
+                rule: format!("PROCESS-NAME,{hit}"),
+                target: "direct".into(),
+                approximate: false,
+            });
         }
-        if let Some(d) = domain.as_deref() {
-            if let Some(hit) = game_doms.iter().find(|s| domain_matches_suffix(d, s)) {
-                return Some(RuleMatchResult {
-                    query: raw.to_string(),
-                    layer: RuleMatchLayer::BuiltIn {
-                        name: "Game direct".into(),
-                    },
-                    rule: format!("DOMAIN-SUFFIX,{hit}"),
-                    target: "direct".into(),
-                    approximate: false,
-                });
-            }
+        if let Some(d) = domain.as_deref()
+            && let Some(hit) = game_doms.iter().find(|s| domain_matches_suffix(d, s))
+        {
+            return Some(RuleMatchResult {
+                query: raw.to_string(),
+                layer: RuleMatchLayer::BuiltIn {
+                    name: "Game direct".into(),
+                },
+                rule: format!("DOMAIN-SUFFIX,{hit}"),
+                target: "direct".into(),
+                approximate: false,
+            });
         }
     }
 
@@ -1896,24 +1893,21 @@ pub fn match_rule_query(
         };
         // Exact match for local JSON source rule-sets.
         if p.stored == Some(RuleFormat::SingBoxSource) {
-            if let Some(path) = crate::config::provider_file(rule_set_dir, p) {
-                if let Ok(bytes) = std::fs::read(&path) {
-                    if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
-                        if json_ruleset_matches(&v, domain.as_deref(), ip, port, process.as_deref())
-                        {
-                            return Some(RuleMatchResult {
-                                query: raw.to_string(),
-                                layer: RuleMatchLayer::RuleSet {
-                                    id: p.id.clone(),
-                                    name: p.name.clone(),
-                                },
-                                rule: p.name.clone(),
-                                target,
-                                approximate: false,
-                            });
-                        }
-                    }
-                }
+            if let Some(path) = crate::config::provider_file(rule_set_dir, p)
+                && let Ok(bytes) = std::fs::read(&path)
+                && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
+                && json_ruleset_matches(&v, domain.as_deref(), ip, port, process.as_deref())
+            {
+                return Some(RuleMatchResult {
+                    query: raw.to_string(),
+                    layer: RuleMatchLayer::RuleSet {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                    },
+                    rule: p.name.clone(),
+                    target,
+                    approximate: false,
+                });
             }
             continue;
         }
@@ -1945,47 +1939,46 @@ pub fn match_rule_query(
     }
 
     // 4. Built-in rules.
-    if settings.block_ads {
-        if let Some(d) = domain.as_deref() {
-            if domain_matches_geosite_hint(d, "category-ads-all") {
-                return Some(RuleMatchResult {
-                    query: raw.to_string(),
-                    layer: RuleMatchLayer::BuiltIn {
-                        name: "block_ads".into(),
-                    },
-                    rule: "geosite-category-ads-all".into(),
-                    target: "reject".into(),
-                    approximate: true,
-                });
-            }
-        }
+    if settings.block_ads
+        && let Some(d) = domain.as_deref()
+        && domain_matches_geosite_hint(d, "category-ads-all")
+    {
+        return Some(RuleMatchResult {
+            query: raw.to_string(),
+            layer: RuleMatchLayer::BuiltIn {
+                name: "block_ads".into(),
+            },
+            rule: "geosite-category-ads-all".into(),
+            target: "reject".into(),
+            approximate: true,
+        });
     }
     if settings.bypass_cn {
-        if let Some(d) = domain.as_deref() {
-            if domain_matches_geosite_hint(d, "cn") {
-                return Some(RuleMatchResult {
-                    query: raw.to_string(),
-                    layer: RuleMatchLayer::BuiltIn {
-                        name: "bypass_cn".into(),
-                    },
-                    rule: "geosite-cn".into(),
-                    target: "direct".into(),
-                    approximate: true,
-                });
-            }
+        if let Some(d) = domain.as_deref()
+            && domain_matches_geosite_hint(d, "cn")
+        {
+            return Some(RuleMatchResult {
+                query: raw.to_string(),
+                layer: RuleMatchLayer::BuiltIn {
+                    name: "bypass_cn".into(),
+                },
+                rule: "geosite-cn".into(),
+                target: "direct".into(),
+                approximate: true,
+            });
         }
-        if let Some(addr) = ip {
-            if ip_is_cn(addr) {
-                return Some(RuleMatchResult {
-                    query: raw.to_string(),
-                    layer: RuleMatchLayer::BuiltIn {
-                        name: "bypass_cn".into(),
-                    },
-                    rule: "geoip-cn".into(),
-                    target: "direct".into(),
-                    approximate: false,
-                });
-            }
+        if let Some(addr) = ip
+            && ip_is_cn(addr)
+        {
+            return Some(RuleMatchResult {
+                query: raw.to_string(),
+                layer: RuleMatchLayer::BuiltIn {
+                    name: "bypass_cn".into(),
+                },
+                rule: "geoip-cn".into(),
+                target: "direct".into(),
+                approximate: false,
+            });
         }
     }
 
@@ -2162,28 +2155,26 @@ fn json_ruleset_matches(
                 return true;
             }
         }
-        if let Some(addr) = ip {
-            if str_list(obj, "ip_cidr").iter().any(|x| ip_in_cidr(addr, x)) {
-                return true;
-            }
+        if let Some(addr) = ip
+            && str_list(obj, "ip_cidr").iter().any(|x| ip_in_cidr(addr, x))
+        {
+            return true;
         }
-        if let Some(p) = port {
-            if let Some(Value::Array(ports)) = obj.get("port") {
-                if ports.iter().any(|x| x.as_u64() == Some(p as u64)) {
-                    return true;
-                }
-            }
+        if let Some(p) = port
+            && let Some(Value::Array(ports)) = obj.get("port")
+            && ports.iter().any(|x| x.as_u64() == Some(p as u64))
+        {
+            return true;
         }
-        if let Some(proc) = process {
-            if str_list(obj, "process_name")
+        if let Some(proc) = process
+            && (str_list(obj, "process_name")
                 .iter()
                 .any(|x| proc.eq_ignore_ascii_case(x))
                 || str_list(obj, "process_path")
                     .iter()
-                    .any(|x| proc.eq_ignore_ascii_case(x))
-            {
-                return true;
-            }
+                    .any(|x| proc.eq_ignore_ascii_case(x)))
+        {
+            return true;
         }
     }
     false

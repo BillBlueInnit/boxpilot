@@ -173,13 +173,14 @@ async fn download_parallel(
             let dt = (elapsed - pt).as_secs_f64();
             if dt >= 0.45 {
                 let rate = bytes_now.saturating_sub(pb) as f64 / dt;
-                if elapsed >= MIN_STABLE_TIME && bytes_now >= MIN_STABLE_BYTES {
-                    if let Some(last_rate) = prev_rate {
-                        let hi = rate.max(last_rate);
-                        if hi > 0.0 && (rate - last_rate).abs() / hi <= 0.15 {
-                            stop.store(true, Ordering::Relaxed);
-                            break;
-                        }
+                if elapsed >= MIN_STABLE_TIME
+                    && bytes_now >= MIN_STABLE_BYTES
+                    && let Some(last_rate) = prev_rate
+                {
+                    let hi = rate.max(last_rate);
+                    if hi > 0.0 && (rate - last_rate).abs() / hi <= 0.15 {
+                        stop.store(true, Ordering::Relaxed);
+                        break;
                     }
                 }
                 prev_rate = Some(rate);

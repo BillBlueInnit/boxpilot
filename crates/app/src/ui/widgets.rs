@@ -24,6 +24,10 @@ use crate::t;
 /// optically and geometrically centered inside `Size::Small` (`1.5 rem`) and
 /// `Size::Medium` (`2.0 rem`) buttons at every DPI / UI scale without the
 /// `.25 px` vertical rounding drift of `line_height(relative(1.25))`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The shared constructor sets the button line height"
+)]
 pub fn btn(id: impl Into<ElementId>) -> Button {
     Button::new(id).line_height(rems(1.0))
 }

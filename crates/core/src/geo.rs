@@ -537,16 +537,13 @@ pub async fn exit_country(proxy_url: &str) -> Option<(IpAddr, String)> {
         .get("https://www.cloudflare.com/cdn-cgi/trace")
         .send()
         .await
+        && let Ok(text) = resp.text().await
     {
-        if let Ok(text) = resp.text().await {
-            let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(str::trim);
-            if let (Some(ip), Some(loc)) =
-                (field("ip=").and_then(|v| v.parse().ok()), field("loc="))
-            {
-                if valid(loc) {
-                    return Some((ip, loc.to_string()));
-                }
-            }
+        let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(str::trim);
+        if let (Some(ip), Some(loc)) = (field("ip=").and_then(|v| v.parse().ok()), field("loc="))
+            && valid(loc)
+        {
+            return Some((ip, loc.to_string()));
         }
     }
     let body: Value = client

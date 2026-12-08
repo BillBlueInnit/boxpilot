@@ -480,10 +480,10 @@ impl Store {
     }
 
     fn remove_cache_file(&self, path: &Path) {
-        if let Err(e) = std::fs::remove_file(path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                log::warn!("could not retire cache {}: {e}", path.display());
-            }
+        if let Err(e) = std::fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("could not retire cache {}: {e}", path.display());
         }
     }
 

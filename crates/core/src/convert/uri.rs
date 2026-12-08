@@ -112,10 +112,10 @@ fn apply_tls_transport(
 fn parse_vmess(line: &str) -> Result<Node, String> {
     let body = &line["vmess://".len()..];
     let body_no_frag = body.split('#').next().unwrap_or(body);
-    if let Some(decoded) = b64_decode(body_no_frag) {
-        if let Ok(v) = serde_json::from_str::<Value>(&decoded) {
-            return parse_vmess_json(&v);
-        }
+    if let Some(decoded) = b64_decode(body_no_frag)
+        && let Ok(v) = serde_json::from_str::<Value>(&decoded)
+    {
+        return parse_vmess_json(&v);
     }
     // Fallback: vmess://uuid@host:port?type=ws&security=tls#name
     let u = UriParts::parse(line).ok_or("invalid vmess link")?;

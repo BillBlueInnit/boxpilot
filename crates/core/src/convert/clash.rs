@@ -234,10 +234,10 @@ fn convert_proxy(p: &Yaml) -> Result<Node, String> {
                 out.insert("heartbeat".into(), json!(format!("{hb}ms")));
             }
             apply_tls(&mut out, p, true);
-            if ybool(p, "disable-sni") {
-                if let Some(tls) = out.get_mut("tls").and_then(Value::as_object_mut) {
-                    tls.insert("disable_sni".into(), json!(true));
-                }
+            if ybool(p, "disable-sni")
+                && let Some(tls) = out.get_mut("tls").and_then(Value::as_object_mut)
+            {
+                tls.insert("disable_sni".into(), json!(true));
             }
             "tuic"
         }

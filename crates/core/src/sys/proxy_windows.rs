@@ -1,4 +1,8 @@
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "Serialized recovery keys match the WinINet registry names"
+)]
 pub(super) enum ProxyKey {
     ProxyEnable,
     ProxyServer,

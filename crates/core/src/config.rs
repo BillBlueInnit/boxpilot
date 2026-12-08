@@ -748,10 +748,10 @@ fn build_route(s: &Settings, rs: &mut RuleSets, custom: Vec<Value>) -> Value {
         rules.push(json!({ "domain_suffix": game_doms, "outbound": TAG_DIRECT }));
     }
     rules.extend(custom);
-    if s.block_ads {
-        if let Some(ads) = rs.geosite("category-ads-all") {
-            rules.push(json!({ "rule_set": [ads], "action": "reject" }));
-        }
+    if s.block_ads
+        && let Some(ads) = rs.geosite("category-ads-all")
+    {
+        rules.push(json!({ "rule_set": [ads], "action": "reject" }));
     }
     if s.bypass_cn {
         if let Some(cn) = rs.geosite("cn") {
@@ -794,15 +794,15 @@ fn build_dns(s: &Settings, rs: &mut RuleSets, proxy_dns_sets: &[String]) -> Valu
     if !game_doms.is_empty() {
         rules.push(json!({ "domain_suffix": game_doms, "server": "dns-direct" }));
     }
-    if s.block_ads {
-        if let Some(ads) = rs.geosite("category-ads-all") {
-            rules.push(json!({ "rule_set": [ads], "action": "reject" }));
-        }
+    if s.block_ads
+        && let Some(ads) = rs.geosite("category-ads-all")
+    {
+        rules.push(json!({ "rule_set": [ads], "action": "reject" }));
     }
-    if s.bypass_cn {
-        if let Some(cn) = rs.geosite("cn") {
-            rules.push(json!({ "rule_set": [cn], "server": "dns-direct" }));
-        }
+    if s.bypass_cn
+        && let Some(cn) = rs.geosite("cn")
+    {
+        rules.push(json!({ "rule_set": [cn], "server": "dns-direct" }));
     }
     if s.final_direct && !proxy_dns_sets.is_empty() {
         rules.push(json!({ "rule_set": proxy_dns_sets, "server": "dns-remote" }));

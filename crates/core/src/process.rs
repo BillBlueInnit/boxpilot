@@ -117,10 +117,10 @@ pub fn parse_log_line(raw: &str) -> LogLine {
             let idx = raw.find(t).map(|p| p + t.len()).unwrap_or(0);
             let mut message = raw[idx..].trim();
             // Drop the "[connection-id duration]" prefix.
-            if message.starts_with('[') {
-                if let Some(end) = message.find(']') {
-                    message = message[end + 1..].trim();
-                }
+            if message.starts_with('[')
+                && let Some(end) = message.find(']')
+            {
+                message = message[end + 1..].trim();
             }
             return LogLine::new(time, level, message);
         }

@@ -37,6 +37,8 @@ jobs:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
 
@@ -50,6 +52,16 @@ jobs:
             libfontconfig-dev libfreetype-dev libvulkan-dev libpipewire-0.3-dev \
             libgtk-3-dev libayatana-appindicator3-dev libxdo-dev \
             xvfb mesa-vulkan-drivers libgl1-mesa-dri
+
+      - name: Check workspace formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+
+      - name: Lint the core library
+        run: cargo clippy -p boxpilot-core --lib --locked -- -D warnings
+
+      - name: Enforce the shared button constructor
+        run: cargo clippy -p boxpilot --bin boxpilot --locked -- -A clippy::all -D clippy::disallowed_methods -D unfulfilled_lint_expectations
 
       - name: Unit tests
         run: cargo test --workspace --locked

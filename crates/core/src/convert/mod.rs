@@ -68,10 +68,10 @@ fn parse_inner(content: &str, depth: u8) -> Result<ParseResult, String> {
     if text.contains("://") {
         return Ok(parse_links(text));
     }
-    if depth == 0 {
-        if let Some(decoded) = util::b64_decode(text) {
-            return parse_inner(&decoded, depth + 1);
-        }
+    if depth == 0
+        && let Some(decoded) = util::b64_decode(text)
+    {
+        return parse_inner(&decoded, depth + 1);
     }
     Err("unrecognized subscription format".into())
 }

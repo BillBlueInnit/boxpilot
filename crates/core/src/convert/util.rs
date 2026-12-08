@@ -130,13 +130,13 @@ impl UriParts {
 
 pub fn split_host_port(hostport: &str) -> (String, String) {
     let hostport = hostport.trim();
-    if let Some(stripped) = hostport.strip_prefix('[') {
-        if let Some((host, rest)) = stripped.split_once(']') {
-            return (
-                host.to_string(),
-                rest.strip_prefix(':').unwrap_or("").to_string(),
-            );
-        }
+    if let Some(stripped) = hostport.strip_prefix('[')
+        && let Some((host, rest)) = stripped.split_once(']')
+    {
+        return (
+            host.to_string(),
+            rest.strip_prefix(':').unwrap_or("").to_string(),
+        );
     }
     match hostport.rsplit_once(':') {
         // A bare IPv6 address without brackets has several colons; treat it as host only.

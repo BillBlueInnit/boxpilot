@@ -116,18 +116,16 @@ impl Connection {
         // strip that tag so both the Process column and right-click PROCESS-NAME
         // rules get the clean executable name (while preserving macOS helper
         // suffixes like `"Google Chrome Helper (Renderer)"`).
-        if let Some((head, tail)) = base.rsplit_once(" (") {
-            if let Some(tag) = tail.strip_suffix(')') {
-                let is_uid = !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_digit());
-                let is_unix_user = !tag.is_empty()
-                    && tag.bytes().all(|b| {
-                        b.is_ascii_lowercase()
-                            || b.is_ascii_digit()
-                            || matches!(b, b'_' | b'-' | b'.')
-                    });
-                if (is_uid || is_unix_user) && !head.is_empty() {
-                    return head;
-                }
+        if let Some((head, tail)) = base.rsplit_once(" (")
+            && let Some(tag) = tail.strip_suffix(')')
+        {
+            let is_uid = !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_digit());
+            let is_unix_user = !tag.is_empty()
+                && tag.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.')
+                });
+            if (is_uid || is_unix_user) && !head.is_empty() {
+                return head;
             }
         }
         base
@@ -246,13 +244,12 @@ impl ClashApi {
             .json()
             .await?;
         #[cfg(target_os = "macos")]
-        if let Some(conns) = snap.connections.as_mut() {
-            if conns
+        if let Some(conns) = snap.connections.as_mut()
+            && conns
                 .iter()
                 .any(|c| c.process().is_empty() && !c.metadata.source_port.is_empty())
-            {
-                crate::sys::fill_macos_connection_processes(conns);
-            }
+        {
+            crate::sys::fill_macos_connection_processes(conns);
         }
         Ok(snap)
     }

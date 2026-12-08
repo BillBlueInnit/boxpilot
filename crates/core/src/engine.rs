@@ -974,10 +974,10 @@ impl Engine {
             if let Err(e) = sys::set_launch_at_login(APP_NAME, None) {
                 log::warn!("reset: could not remove login start: {e:#}");
             }
-            if sys::elevated_login_task_exists(APP_NAME) {
-                if let Err(e) = sys::set_elevated_login_task(APP_NAME, None) {
-                    log::warn!("reset: could not remove the elevated login task: {e:#}");
-                }
+            if sys::elevated_login_task_exists(APP_NAME)
+                && let Err(e) = sys::set_elevated_login_task(APP_NAME, None)
+            {
+                log::warn!("reset: could not remove the elevated login task: {e:#}");
             }
         }
         if scope.settings {
@@ -1573,10 +1573,10 @@ impl Engine {
                         };
                         // Drop the "[connection-id duration]" prefix, as for the desktop's stdout.
                         let mut msg = entry.payload.trim();
-                        if msg.starts_with('[') {
-                            if let Some(end) = msg.find(']') {
-                                msg = msg[end + 1..].trim_start();
-                            }
+                        if msg.starts_with('[')
+                            && let Some(end) = msg.find(']')
+                        {
+                            msg = msg[end + 1..].trim_start();
                         }
                         this.push_core_line(LogLine::app(level, msg));
                         // A changed level or recording switch takes effect on the next stream.
@@ -1653,10 +1653,11 @@ impl Engine {
         #[cfg(target_os = "macos")]
         let built = {
             let mut built = built;
-            if self.host.is_none() && settings.tun_enabled {
-                if let Some(upstream) = self.upstream_dns() {
-                    crate::config::use_upstream_for_local_dns(&mut built.config, upstream);
-                }
+            if self.host.is_none()
+                && settings.tun_enabled
+                && let Some(upstream) = self.upstream_dns()
+            {
+                crate::config::use_upstream_for_local_dns(&mut built.config, upstream);
             }
             built
         };
@@ -1740,13 +1741,13 @@ impl Engine {
     }
 
     fn clear_sysproxy(&self) {
-        if self.host.is_none() {
-            if let Err(e) = sys::proxy::restore(&self.sysproxy_marker()) {
-                self.notice(
-                    NoticeKind::Error,
-                    Msg::new("notice.sysproxy_failed").arg(format!("{e:#}")),
-                );
-            }
+        if self.host.is_none()
+            && let Err(e) = sys::proxy::restore(&self.sysproxy_marker())
+        {
+            self.notice(
+                NoticeKind::Error,
+                Msg::new("notice.sysproxy_failed").arg(format!("{e:#}")),
+            );
         }
     }
 
@@ -1893,10 +1894,10 @@ impl Engine {
             } else {
                 let cmd = format!("\"{exe}\" --autostart");
                 sys::set_launch_at_login(APP_NAME, enabled.then_some(cmd.as_str()))?;
-                if sys::elevated_login_task_exists(APP_NAME) {
-                    if let Err(e) = sys::set_elevated_login_task(APP_NAME, None) {
-                        log::warn!("could not remove the elevated login task: {e:#}");
-                    }
+                if sys::elevated_login_task_exists(APP_NAME)
+                    && let Err(e) = sys::set_elevated_login_task(APP_NAME, None)
+                {
+                    log::warn!("could not remove the elevated login task: {e:#}");
                 }
             }
             Ok(())
@@ -1953,13 +1954,13 @@ impl Engine {
             if !this.status().is_running() {
                 return;
             }
-            if old.mode != new.mode {
-                if let Err(e) = this.api().set_mode(new.mode.as_str()).await {
-                    this.notice(
-                        NoticeKind::Error,
-                        Msg::new("notice.mode_failed").arg(format!("{e:#}")),
-                    );
-                }
+            if old.mode != new.mode
+                && let Err(e) = this.api().set_mode(new.mode.as_str()).await
+            {
+                this.notice(
+                    NoticeKind::Error,
+                    Msg::new("notice.mode_failed").arg(format!("{e:#}")),
+                );
             }
             let version = this.core_version().unwrap_or(CoreVersion::MIN_SUPPORTED);
             let mut old_cmp = old.clone();
@@ -2494,10 +2495,10 @@ impl Engine {
             if next.name.trim().is_empty() {
                 next.name = fetched.title.unwrap_or_else(|| next.source_host());
             }
-            if let Some(hours) = fetched.update_interval_hours.filter(|h| *h > 0) {
-                if next.interval_min == self.with(|s| s.settings.sub_default_interval_min) {
-                    next.interval_min = hours.saturating_mul(60);
-                }
+            if let Some(hours) = fetched.update_interval_hours.filter(|h| *h > 0)
+                && next.interval_min == self.with(|s| s.settings.sub_default_interval_min)
+            {
+                next.interval_min = hours.saturating_mul(60);
             }
             let changed = self.commit_subscription(next, Some((fetched.body, nodes)))?;
             Ok((changed, count, fetched.route))
@@ -3366,10 +3367,10 @@ impl Engine {
             let i = s.providers.iter().position(|x| x.id == id)?;
             Some(s.providers.remove(i))
         });
-        if let Some(p) = removed {
-            if let Some(f) = crate::config::provider_file(&self.rules_dir(), &p) {
-                let _ = std::fs::remove_file(f);
-            }
+        if let Some(p) = removed
+            && let Some(f) = crate::config::provider_file(&self.rules_dir(), &p)
+        {
+            let _ = std::fs::remove_file(f);
         }
         self.save_providers();
         self.request_reload();
