@@ -337,7 +337,11 @@ impl TransportOpts {
                 if let Some(host) = &self.host {
                     put(&mut t, "host", host.as_str());
                 }
-                put(&mut t, "path", self.path.clone().unwrap_or_else(|| "/".into()));
+                put(
+                    &mut t,
+                    "path",
+                    self.path.clone().unwrap_or_else(|| "/".into()),
+                );
             }
             "quic" => {
                 t.insert("type".into(), json!("quic"));

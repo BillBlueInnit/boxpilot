@@ -83,7 +83,11 @@ pub fn status_text(status: &CoreStatus) -> &'static str {
 
 pub fn notice_text(msg: &Msg) -> String {
     let template = crate::i18n::tr_dyn(msg.key);
-    let args: Vec<&dyn std::fmt::Display> = msg.args.iter().map(|a| a as &dyn std::fmt::Display).collect();
+    let args: Vec<&dyn std::fmt::Display> = msg
+        .args
+        .iter()
+        .map(|a| a as &dyn std::fmt::Display)
+        .collect();
     crate::i18n::fill(&template, &args)
 }
 
@@ -198,7 +202,14 @@ impl AppState {
             }
         );
         if let Some(tray) = &mut self.tray {
-            tray.sync(status.is_running(), status.is_busy(), s.mode, s.system_proxy, s.tun_enabled, &tooltip);
+            tray.sync(
+                status.is_running(),
+                status.is_busy(),
+                s.mode,
+                s.system_proxy,
+                s.tun_enabled,
+                &tooltip,
+            );
         }
     }
 }

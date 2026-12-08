@@ -31,7 +31,12 @@ fn start_node(core: &str, dir: &Path) -> Child {
     });
     let path = dir.join("node.json");
     std::fs::write(&path, config.to_string()).unwrap();
-    Command::new(core).arg("run").arg("-c").arg(&path).spawn().expect("start the node")
+    Command::new(core)
+        .arg("run")
+        .arg("-c")
+        .arg(&path)
+        .spawn()
+        .expect("start the node")
 }
 
 fn node_connections(dir: &Path) -> usize {
@@ -74,15 +79,30 @@ fn client(mode: &str) -> Command {
         c.args([
             "-NoProfile",
             "-Command",
-            &format!("'status ' + (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 '{URL}').StatusCode"),
+            &format!(
+                "'status ' + (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 '{URL}').StatusCode"
+            ),
         ]);
         c
     } else {
         let mut c = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-        c.args(["-sS", "-m", "20", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "-w", "status %{http_code}\n", URL]);
+        c.args([
+            "-sS",
+            "-m",
+            "20",
+            "-o",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+            "-w",
+            "status %{http_code}\n",
+            URL,
+        ]);
         c
     };
-    c.env_remove("http_proxy").env_remove("https_proxy").env_remove("HTTP_PROXY").env_remove("HTTPS_PROXY").env_remove("ALL_PROXY");
+    c.env_remove("http_proxy")
+        .env_remove("https_proxy")
+        .env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("ALL_PROXY");
     c
 }
 
@@ -99,7 +119,8 @@ fn main() {
     let dns_before = sys::dns_settings().unwrap_or_default();
     let mut node = start_node(&core, &dir);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let (engine, mut events) = Engine::with_paths(rt.handle().clone(), Paths::at(dir.join("data"))).unwrap();
+    let (engine, mut events) =
+        Engine::with_paths(rt.handle().clone(), Paths::at(dir.join("data"))).unwrap();
     rt.spawn(async move {
         while let Some(e) = events.recv().await {
             if let Event::Notice(kind, msg) = e {
@@ -122,14 +143,21 @@ fn main() {
     });
     engine
         .add_subscription(
-            Subscription { name: "Live".into(), ..Default::default() },
+            Subscription {
+                name: "Live".into(),
+                ..Default::default()
+            },
             Some(format!("socks5://127.0.0.1:{NODE_PORT}#Node")),
         )
         .unwrap();
 
     let ok = rt.block_on(async {
         engine.refresh_core_version().await;
-        println!("core {:?}, tun ready {}", engine.core_version(), engine.tun_permitted());
+        println!(
+            "core {:?}, tun ready {}",
+            engine.core_version(),
+            engine.tun_permitted()
+        );
         let r = engine.start_async().await;
         println!("start: {:?} -> {:?}", r.as_ref().err(), engine.status());
         if !engine.status().is_running() {
@@ -141,13 +169,22 @@ fn main() {
         engine.select_proxy("Proxy", "Node");
         tokio::time::sleep(Duration::from_secs(3)).await;
         let state = sys::system_proxy_state();
-        println!("system proxy now: enabled={} server={}", state.enabled, state.server);
+        println!(
+            "system proxy now: enabled={} server={}",
+            state.enabled, state.server
+        );
 
         let before = node_connections(&dir);
-        let out = tokio::task::spawn_blocking(move || client(&mode).output()).await.unwrap();
+        let out = tokio::task::spawn_blocking(move || client(&mode).output())
+            .await
+            .unwrap();
         let (status, text) = match out {
             Ok(o) => {
-                let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
                 (text.contains("status 204"), text)
             }
             Err(e) => (false, format!("client failed to run: {e}")),
@@ -157,7 +194,9 @@ fn main() {
         let through_node = node_connections(&dir) - before;
         println!("node saw {through_node} new connection(s)");
         let logs = engine.logs();
-        let dns_seen = logs.iter().any(|l| l.message.contains("dns") && l.message.contains(HOST));
+        let dns_seen = logs
+            .iter()
+            .any(|l| l.message.contains("dns") && l.message.contains(HOST));
         println!("DNS for {HOST} reached the core: {dns_seen}");
         for l in logs.iter().filter(|l| l.message.contains(HOST)).take(12) {
             println!("  core: {}", l.message);
@@ -167,7 +206,10 @@ fn main() {
         engine.stop();
         tokio::time::sleep(Duration::from_secs(2)).await;
         let after = sys::system_proxy_state();
-        println!("after stop: system proxy enabled={} server={}", after.enabled, after.server);
+        println!(
+            "after stop: system proxy enabled={} server={}",
+            after.enabled, after.server
+        );
         #[cfg(target_os = "macos")]
         let dns_restored = {
             let now = sys::dns_settings().unwrap_or_default();
@@ -176,7 +218,10 @@ fn main() {
         };
         #[cfg(not(target_os = "macos"))]
         let dns_restored = true;
-        status && through_node > 0 && dns_restored && !(after.enabled && after.server == "127.0.0.1:17890")
+        status
+            && through_node > 0
+            && dns_restored
+            && !(after.enabled && after.server == "127.0.0.1:17890")
     });
     let _ = node.kill();
     if ok {
@@ -184,7 +229,14 @@ fn main() {
     } else {
         let node_log = std::fs::read_to_string(dir.join("node.log")).unwrap_or_default();
         println!("--- node log (last lines) ---");
-        for l in node_log.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev() {
+        for l in node_log
+            .lines()
+            .rev()
+            .take(20)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
             println!("{l}");
         }
         panic!("platform live test failed");

@@ -14,8 +14,8 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, App, Context, ElementId, Entity, Global, MouseButton, SharedString, WeakEntity, Window, div, px, rems,
-    rgb,
+    Animation, App, Context, ElementId, Entity, Global, MouseButton, SharedString, WeakEntity,
+    Window, div, px, rems, rgb,
 };
 
 use super::chrome;
@@ -59,14 +59,25 @@ pub struct ToastHost {
 
 impl ToastHost {
     pub fn new() -> Self {
-        Self { items: Vec::new(), next_id: 1, hovered: false, tick_running: false }
+        Self {
+            items: Vec::new(),
+            next_id: 1,
+            hovered: false,
+            tick_running: false,
+        }
     }
 
     pub fn register_global(host: &Entity<Self>, cx: &mut App) {
         cx.set_global(GlobalToastHost(host.downgrade()));
     }
 
-    fn push(&mut self, kind: ToastKind, message: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    fn push(
+        &mut self,
+        kind: ToastKind,
+        message: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         self.items.push(ToastItem {
@@ -103,9 +114,7 @@ impl ToastHost {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK_INTERVAL).await;
-                let keep_going = this
-                    .update(cx, |host, cx| host.tick(cx))
-                    .unwrap_or(false);
+                let keep_going = this.update(cx, |host, cx| host.tick(cx)).unwrap_or(false);
                 if !keep_going {
                     break;
                 }
@@ -129,7 +138,8 @@ impl ToastHost {
             }
         }
         let before = self.items.len();
-        self.items.retain(|item| !item.closing || item.close_elapsed < EXIT_DURATION);
+        self.items
+            .retain(|item| !item.closing || item.close_elapsed < EXIT_DURATION);
         if self.items.len() != before {
             changed = true;
         }
@@ -144,9 +154,17 @@ impl ToastHost {
     }
 }
 
-fn push_global(kind: ToastKind, message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+fn push_global(
+    kind: ToastKind,
+    message: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let msg: SharedString = message.into();
-    let Some(host) = cx.try_global::<GlobalToastHost>().and_then(|g| g.0.upgrade()) else {
+    let Some(host) = cx
+        .try_global::<GlobalToastHost>()
+        .and_then(|g| g.0.upgrade())
+    else {
         return;
     };
     host.update(cx, |host, cx| host.push(kind, msg, window, cx));
@@ -200,13 +218,25 @@ impl Render for ToastHost {
             let icon = match item.kind {
                 ToastKind::Plain => None,
                 ToastKind::Info => Some(Icon::new(IconName::Info).small().text_color(info_c)),
-                ToastKind::Success => Some(Icon::new(IconName::CircleCheck).small().text_color(success_c)),
-                ToastKind::Warning => Some(Icon::new(IconName::TriangleAlert).small().text_color(warn_c)),
+                ToastKind::Success => Some(
+                    Icon::new(IconName::CircleCheck)
+                        .small()
+                        .text_color(success_c),
+                ),
+                ToastKind::Warning => Some(
+                    Icon::new(IconName::TriangleAlert)
+                        .small()
+                        .text_color(warn_c),
+                ),
                 ToastKind::Error => Some(Icon::new(IconName::CircleX).small().text_color(danger_c)),
             };
             let group_name: SharedString = format!("bp-toast-grp-{id}").into();
             let anim_id = ElementId::NamedInteger(
-                if closing { "bp-toast-out".into() } else { "bp-toast-in".into() },
+                if closing {
+                    "bp-toast-out".into()
+                } else {
+                    "bp-toast-in".into()
+                },
                 id,
             );
 
@@ -227,10 +257,13 @@ impl Render for ToastHost {
                 .border_color(border)
                 .text_color(fg)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.dismiss(id, window, cx);
-                }))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.dismiss(id, window, cx);
+                    }),
+                )
                 .when_some(icon, |d, icon| {
                     d.child(
                         div()
@@ -271,8 +304,12 @@ impl Render for ToastHost {
                 )
                 .with_animation(
                     anim_id,
-                    Animation::new(if closing { EXIT_DURATION } else { ENTER_DURATION })
-                        .with_easing(ease_out_cubic),
+                    Animation::new(if closing {
+                        EXIT_DURATION
+                    } else {
+                        ENTER_DURATION
+                    })
+                    .with_easing(ease_out_cubic),
                     move |el, delta| {
                         if closing {
                             let opacity = (1.0 - delta).clamp(0.0, 1.0);

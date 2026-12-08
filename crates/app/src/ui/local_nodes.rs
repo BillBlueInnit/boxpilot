@@ -10,9 +10,14 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, SharedString, Window, div};
+use gpui_kit::{
+    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, SharedString, Window,
+    div,
+};
 
 use super::anim;
 use super::layout::dp;
@@ -23,7 +28,11 @@ use crate::t;
 
 /// True when every line of `text` is a node link (so Paste adds nodes, not a subscription).
 pub fn is_node_links(text: &str) -> bool {
-    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty()).peekable();
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .peekable();
     lines.peek().is_some() && lines.all(|l| parse_uri(l).is_ok())
 }
 
@@ -71,13 +80,19 @@ pub fn card_view(cx: &App) -> Option<impl IntoElement> {
             .items_center()
             .py_1p5()
             .when(i > 0, |d| d.border_t_1().border_color(hairline(cx)))
+            .child(div().w(dp(84.)).flex_none().child(pill(
+                node.protocol.to_uppercase(),
+                t.muted_foreground,
+                t.muted,
+            )))
             .child(
                 div()
-                    .w(dp(84.))
-                    .flex_none()
-                    .child(pill(node.protocol.to_uppercase(), t.muted_foreground, t.muted)),
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .truncate()
+                    .child(outbound_label(&node.name)),
             )
-            .child(div().flex_1().min_w_0().text_sm().truncate().child(outbound_label(&node.name)))
             .child(
                 div()
                     .flex_none()
@@ -140,8 +155,19 @@ pub fn card_view(cx: &App) -> Option<impl IntoElement> {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(t!("local.title")))
-                            .child(div().text_xs().text_color(t.muted_foreground).truncate().child(t!("local.subtitle"))),
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(t!("local.title")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(t.muted_foreground)
+                                    .truncate()
+                                    .child(t!("local.subtitle")),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -152,7 +178,9 @@ pub fn card_view(cx: &App) -> Option<impl IntoElement> {
                                 Toggle::new("local-enabled")
                                     .checked(group.enabled)
                                     .tooltip(t!("tip.enabled"))
-                                    .on_change(move |v, _, _| e_toggle.set_subscription_enabled(&id, *v)),
+                                    .on_change(move |v, _, _| {
+                                        e_toggle.set_subscription_enabled(&id, *v)
+                                    }),
                             )
                             .child(
                                 btn("local-share-all")
@@ -172,7 +200,12 @@ pub fn card_view(cx: &App) -> Option<impl IntoElement> {
                             ),
                     ),
             )
-            .child(div().text_xs().text_color(t.muted_foreground).child(t!("meta.nodes", nodes.len())))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.muted_foreground)
+                    .child(t!("meta.nodes", nodes.len())),
+            )
             .child(v_flex().children(rows)),
     )
 }
@@ -222,7 +255,12 @@ impl Render for AddNode {
         v_flex()
             .gap_3()
             .track_focus(&self.focus)
-            .child(field(t!("local.links"), Some(t!("local.hint")), Textarea::new(&self.links).h(dp(150.)), cx))
+            .child(field(
+                t!("local.links"),
+                Some(t!("local.hint")),
+                Textarea::new(&self.links).h(dp(150.)),
+                cx,
+            ))
             .when_some(self.error.clone(), |d, e| {
                 d.child(anim::enter(
                     h_flex()
@@ -266,13 +304,15 @@ pub fn open_add_node(prefill: Option<String>, window: &mut Window, cx: &mut App)
             .w(dp(600.))
             .child(form.clone())
             .footer(
-                DialogFooter::new()
-                    .child(super::cancel_button())
-                    .child(btn("save-node").primary().label(t!("btn.add")).on_click(move |_, window, cx| {
-                        if form_ok.update(cx, |f, cx| f.save(window, cx)) {
-                            window.close_dialog(cx);
-                        }
-                    })),
+                DialogFooter::new().child(super::cancel_button()).child(
+                    btn("save-node").primary().label(t!("btn.add")).on_click(
+                        move |_, window, cx| {
+                            if form_ok.update(cx, |f, cx| f.save(window, cx)) {
+                                window.close_dialog(cx);
+                            }
+                        },
+                    ),
+                ),
             )
     });
 }

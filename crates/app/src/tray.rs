@@ -116,7 +116,10 @@ impl Tray {
                     button_state: MouseButtonState::Up,
                     ..
                 } => true,
-                TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => true,
+                TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => true,
                 _ => false,
             };
             if show {
@@ -142,7 +145,11 @@ impl Tray {
     /// Re-applies menu labels after a language change.
     pub fn relabel(&mut self) {
         self.show.set_text(t!("tray.show"));
-        self.toggle_core.set_text(if self.running { t!("tray.stop") } else { t!("tray.start") });
+        self.toggle_core.set_text(if self.running {
+            t!("tray.stop")
+        } else {
+            t!("tray.start")
+        });
         self.mode_menu.set_text(t!("tray.mode"));
         for (m, item) in &self.modes {
             item.set_text(mode_label(*m));
@@ -153,9 +160,21 @@ impl Tray {
         self.quit.set_text(t!("tray.quit"));
     }
 
-    pub fn sync(&mut self, running: bool, busy: bool, mode: ProxyMode, system_proxy: bool, tun: bool, tooltip: &str) {
+    pub fn sync(
+        &mut self,
+        running: bool,
+        busy: bool,
+        mode: ProxyMode,
+        system_proxy: bool,
+        tun: bool,
+        tooltip: &str,
+    ) {
         self.running = running;
-        self.toggle_core.set_text(if running { t!("tray.stop") } else { t!("tray.start") });
+        self.toggle_core.set_text(if running {
+            t!("tray.stop")
+        } else {
+            t!("tray.start")
+        });
         self.toggle_core.set_enabled(!busy);
         for (m, item) in &self.modes {
             item.set_checked(*m == mode);
@@ -192,34 +211,43 @@ impl TrayHandle {
     pub fn new(on_action: impl Fn(TrayAction) + Send + Sync + 'static) -> anyhow::Result<Self> {
         #[cfg(not(target_os = "linux"))]
         {
-            Ok(Self { tray: Tray::new(on_action)? })
+            Ok(Self {
+                tray: Tray::new(on_action)?,
+            })
         }
         #[cfg(target_os = "linux")]
         {
             let (tx, rx) = std::sync::mpsc::channel::<TrayMsg>();
-            std::thread::Builder::new().name("tray".into()).spawn(move || {
-                if let Err(e) = gtk::init() {
-                    log::error!("tray unavailable (GTK): {e}");
-                    return;
-                }
-                let mut tray = match Tray::new(on_action) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        log::error!("tray unavailable: {e:#}");
+            std::thread::Builder::new()
+                .name("tray".into())
+                .spawn(move || {
+                    if let Err(e) = gtk::init() {
+                        log::error!("tray unavailable (GTK): {e}");
                         return;
                     }
-                };
-                gtk::glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
-                    while let Ok(msg) = rx.try_recv() {
-                        match msg {
-                            TrayMsg::Relabel => tray.relabel(),
-                            TrayMsg::Sync(r, b, m, p, t, tip) => tray.sync(r, b, m, p, t, &tip),
+                    let mut tray = match Tray::new(on_action) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            log::error!("tray unavailable: {e:#}");
+                            return;
                         }
-                    }
-                    gtk::glib::ControlFlow::Continue
-                });
-                gtk::main();
-            })?;
+                    };
+                    gtk::glib::timeout_add_local(
+                        std::time::Duration::from_millis(120),
+                        move || {
+                            while let Ok(msg) = rx.try_recv() {
+                                match msg {
+                                    TrayMsg::Relabel => tray.relabel(),
+                                    TrayMsg::Sync(r, b, m, p, t, tip) => {
+                                        tray.sync(r, b, m, p, t, &tip)
+                                    }
+                                }
+                            }
+                            gtk::glib::ControlFlow::Continue
+                        },
+                    );
+                    gtk::main();
+                })?;
             Ok(Self { tx })
         }
     }
@@ -231,11 +259,27 @@ impl TrayHandle {
         let _ = self.tx.send(TrayMsg::Relabel);
     }
 
-    pub fn sync(&mut self, running: bool, busy: bool, mode: ProxyMode, system_proxy: bool, tun: bool, tooltip: &str) {
+    pub fn sync(
+        &mut self,
+        running: bool,
+        busy: bool,
+        mode: ProxyMode,
+        system_proxy: bool,
+        tun: bool,
+        tooltip: &str,
+    ) {
         #[cfg(not(target_os = "linux"))]
-        self.tray.sync(running, busy, mode, system_proxy, tun, tooltip);
+        self.tray
+            .sync(running, busy, mode, system_proxy, tun, tooltip);
         #[cfg(target_os = "linux")]
-        let _ = self.tx.send(TrayMsg::Sync(running, busy, mode, system_proxy, tun, tooltip.to_string()));
+        let _ = self.tx.send(TrayMsg::Sync(
+            running,
+            busy,
+            mode,
+            system_proxy,
+            tun,
+            tooltip.to_string(),
+        ));
     }
 }
 
@@ -253,11 +297,25 @@ mod tests {
         assert_eq!(active[3], 0);
         assert_eq!(inactive[3], 0);
         // Template icons carry pure-black RGB so AppKit tints strictly via alpha.
-        assert!(active.chunks_exact(4).all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0));
-        assert!(inactive.chunks_exact(4).all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0));
+        assert!(
+            active
+                .chunks_exact(4)
+                .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
+        );
+        assert!(
+            inactive
+                .chunks_exact(4)
+                .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
+        );
         let active_alpha: u64 = active.chunks_exact(4).map(|px| px[3] as u64).sum();
         let inactive_alpha: u64 = inactive.chunks_exact(4).map(|px| px[3] as u64).sum();
-        assert!(inactive_alpha > 15_000, "outlined icon should have visible stroke");
-        assert!(active_alpha > inactive_alpha, "filled active icon should have more solid coverage");
+        assert!(
+            inactive_alpha > 15_000,
+            "outlined icon should have visible stroke"
+        );
+        assert!(
+            active_alpha > inactive_alpha,
+            "filled active icon should have more solid coverage"
+        );
     }
 }

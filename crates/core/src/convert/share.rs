@@ -9,14 +9,22 @@ use serde_json::{Value, json};
 use crate::model::Node;
 
 /// Everything but RFC 3986 unreserved characters.
-const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
 
 fn enc(s: &str) -> String {
     utf8_percent_encode(s, COMPONENT).to_string()
 }
 
 fn host(server: &str) -> String {
-    if server.contains(':') { format!("[{server}]") } else { server.to_string() }
+    if server.contains(':') {
+        format!("[{server}]")
+    } else {
+        server.to_string()
+    }
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -31,7 +39,11 @@ fn flag(v: &Value, key: &str) -> bool {
 fn list(v: &Value, key: &str) -> String {
     match v.get(key) {
         Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(","),
         _ => String::new(),
     }
 }
@@ -52,7 +64,11 @@ impl Query {
         if self.0.is_empty() {
             return String::new();
         }
-        let pairs: Vec<String> = self.0.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();
+        let pairs: Vec<String> = self
+            .0
+            .iter()
+            .map(|(k, v)| format!("{k}={}", enc(v)))
+            .collect();
         format!("?{}", pairs.join("&"))
     }
 }
@@ -75,21 +91,42 @@ fn tls(out: &Value) -> Tls {
         sni: s(&t, "server_name").into(),
         insecure: flag(&t, "insecure"),
         alpn: list(&t, "alpn"),
-        fp: t.get("utls").filter(|u| flag(u, "enabled")).map(|u| s(u, "fingerprint").to_string()).unwrap_or_default(),
-        pbk: reality.map(|r| s(r, "public_key").to_string()).unwrap_or_default(),
-        sid: reality.map(|r| s(r, "short_id").to_string()).unwrap_or_default(),
+        fp: t
+            .get("utls")
+            .filter(|u| flag(u, "enabled"))
+            .map(|u| s(u, "fingerprint").to_string())
+            .unwrap_or_default(),
+        pbk: reality
+            .map(|r| s(r, "public_key").to_string())
+            .unwrap_or_default(),
+        sid: reality
+            .map(|r| s(r, "short_id").to_string())
+            .unwrap_or_default(),
     }
 }
 
 /// The SNI to write into a v2ray style link. Those clients fall back to the
 /// transport host rather than the server, so an unset name is spelled out.
 fn v2ray_sni(t: &Tls, server: &str) -> String {
-    if t.sni.is_empty() { server.to_string() } else { t.sni.clone() }
+    if t.sni.is_empty() {
+        server.to_string()
+    } else {
+        t.sni.clone()
+    }
 }
 
 /// v2ray style `security=…&sni=…` parameters.
 fn tls_query(q: &mut Query, t: &Tls, server: &str) {
-    q.add("security", if !t.enabled { "none" } else if t.pbk.is_empty() { "tls" } else { "reality" });
+    q.add(
+        "security",
+        if !t.enabled {
+            "none"
+        } else if t.pbk.is_empty() {
+            "tls"
+        } else {
+            "reality"
+        },
+    );
     if t.enabled {
         q.add("sni", v2ray_sni(t, server));
         q.add("alpn", t.alpn.clone());
@@ -117,19 +154,37 @@ struct Transport {
 
 fn transport(out: &Value, tls_on: bool) -> Transport {
     let Some(t) = out.get("transport") else {
-        return Transport { net: "tcp".into(), ..Default::default() };
+        return Transport {
+            net: "tcp".into(),
+            ..Default::default()
+        };
     };
     match s(t, "type") {
         "ws" => {
             let mut path = s(t, "path").to_string();
             let early = t.get("max_early_data").and_then(Value::as_u64).unwrap_or(0);
             if early > 0 && s(t, "early_data_header_name") == "Sec-WebSocket-Protocol" {
-                path = format!("{path}{}ed={early}", if path.contains('?') { '&' } else { '?' });
+                path = format!(
+                    "{path}{}ed={early}",
+                    if path.contains('?') { '&' } else { '?' }
+                );
             }
-            let host = t.get("headers").map(|h| s(h, "Host").to_string()).unwrap_or_default();
-            Transport { net: "ws".into(), host, path, ..Default::default() }
+            let host = t
+                .get("headers")
+                .map(|h| s(h, "Host").to_string())
+                .unwrap_or_default();
+            Transport {
+                net: "ws".into(),
+                host,
+                path,
+                ..Default::default()
+            }
         }
-        "grpc" => Transport { net: "grpc".into(), service_name: s(t, "service_name").into(), ..Default::default() },
+        "grpc" => Transport {
+            net: "grpc".into(),
+            service_name: s(t, "service_name").into(),
+            ..Default::default()
+        },
         // Without TLS sing-box's HTTP transport is what v2ray calls TCP with an HTTP header.
         "http" if !tls_on => Transport {
             net: "tcp".into(),
@@ -138,15 +193,26 @@ fn transport(out: &Value, tls_on: bool) -> Transport {
             header_type: "http".into(),
             ..Default::default()
         },
-        "http" => Transport { net: "http".into(), host: list(t, "host"), path: s(t, "path").into(), ..Default::default() },
+        "http" => Transport {
+            net: "http".into(),
+            host: list(t, "host"),
+            path: s(t, "path").into(),
+            ..Default::default()
+        },
         "httpupgrade" => Transport {
             net: "httpupgrade".into(),
             host: s(t, "host").into(),
             path: s(t, "path").into(),
             ..Default::default()
         },
-        "quic" => Transport { net: "quic".into(), ..Default::default() },
-        _ => Transport { net: "tcp".into(), ..Default::default() },
+        "quic" => Transport {
+            net: "quic".into(),
+            ..Default::default()
+        },
+        _ => Transport {
+            net: "tcp".into(),
+            ..Default::default()
+        },
     }
 }
 
@@ -178,7 +244,14 @@ pub fn share_link(node: &Node) -> Result<String, String> {
             let plugin = s(out, "plugin");
             if !plugin.is_empty() {
                 let opts = s(out, "plugin_opts");
-                q.add("plugin", if opts.is_empty() { plugin.to_string() } else { format!("{plugin};{opts}") });
+                q.add(
+                    "plugin",
+                    if opts.is_empty() {
+                        plugin.to_string()
+                    } else {
+                        format!("{plugin};{opts}")
+                    },
+                );
             }
             if flag(out, "udp_over_tcp") {
                 q.add("uot", "1");
@@ -190,7 +263,11 @@ pub fn share_link(node: &Node) -> Result<String, String> {
         "vmess" => {
             let t = tls(out);
             let tr = transport(out, t.enabled);
-            let path = if tr.net == "grpc" { tr.service_name.clone() } else { tr.path.clone() };
+            let path = if tr.net == "grpc" {
+                tr.service_name.clone()
+            } else {
+                tr.path.clone()
+            };
             let v = json!({
                 "v": "2",
                 "ps": node.name,
@@ -209,7 +286,10 @@ pub fn share_link(node: &Node) -> Result<String, String> {
                 "fp": t.fp,
                 "allowInsecure": if t.insecure { "1" } else { "" },
             });
-            format!("vmess://{}", general_purpose::STANDARD.encode(v.to_string()))
+            format!(
+                "vmess://{}",
+                general_purpose::STANDARD.encode(v.to_string())
+            )
         }
         "vless" => {
             let t = tls(out);
@@ -222,14 +302,22 @@ pub fn share_link(node: &Node) -> Result<String, String> {
             }
             tls_query(&mut q, &t, &node.server);
             transport_query(&mut q, &transport(out, t.enabled));
-            format!("vless://{}@{server}:{port}{}#{name}", enc(s(out, "uuid")), q.render())
+            format!(
+                "vless://{}@{server}:{port}{}#{name}",
+                enc(s(out, "uuid")),
+                q.render()
+            )
         }
         "trojan" => {
             let t = tls(out);
             let mut q = Query::default();
             tls_query(&mut q, &t, &node.server);
             transport_query(&mut q, &transport(out, t.enabled));
-            format!("trojan://{}@{server}:{port}{}#{name}", enc(s(out, "password")), q.render())
+            format!(
+                "trojan://{}@{server}:{port}{}#{name}",
+                enc(s(out, "password")),
+                q.render()
+            )
         }
         "hysteria2" => {
             let t = tls(out);
@@ -263,7 +351,11 @@ pub fn share_link(node: &Node) -> Result<String, String> {
             if let Some(down) = out.get("down_mbps").and_then(Value::as_u64) {
                 q.add("downmbps", down.to_string());
             }
-            format!("hysteria2://{}@{server}:{port}/{}#{name}", enc(s(out, "password")), q.render())
+            format!(
+                "hysteria2://{}@{server}:{port}/{}#{name}",
+                enc(s(out, "password")),
+                q.render()
+            )
         }
         "hysteria" => {
             let t = tls(out);
@@ -310,7 +402,11 @@ pub fn share_link(node: &Node) -> Result<String, String> {
             if t.insecure {
                 q.add("insecure", "1");
             }
-            format!("anytls://{}@{server}:{port}{}#{name}", enc(s(out, "password")), q.render())
+            format!(
+                "anytls://{}@{server}:{port}{}#{name}",
+                enc(s(out, "password")),
+                q.render()
+            )
         }
         "socks" => {
             let user = s(out, "username");
@@ -342,7 +438,11 @@ pub fn share_link(node: &Node) -> Result<String, String> {
             format!("{scheme}://{creds}{server}:{port}{}#{name}", q.render())
         }
         "wireguard" => {
-            let peer = out.get("peers").and_then(|p| p.get(0)).cloned().unwrap_or(Value::Null);
+            let peer = out
+                .get("peers")
+                .and_then(|p| p.get(0))
+                .cloned()
+                .unwrap_or(Value::Null);
             let mut q = Query::default();
             q.add("publickey", s(&peer, "public_key"));
             q.add("presharedkey", s(&peer, "pre_shared_key"));
@@ -359,10 +459,18 @@ pub fn share_link(node: &Node) -> Result<String, String> {
             if let Some(mtu) = out.get("mtu").and_then(Value::as_u64) {
                 q.add("mtu", mtu.to_string());
             }
-            format!("wireguard://{}@{server}:{port}{}#{name}", enc(s(out, "private_key")), q.render())
+            format!(
+                "wireguard://{}@{server}:{port}{}#{name}",
+                enc(s(out, "private_key")),
+                q.render()
+            )
         }
         "ssh" if s(out, "private_key").is_empty() && s(out, "private_key_path").is_empty() => {
-            format!("ssh://{}:{}@{server}:{port}#{name}", enc(s(out, "user")), enc(s(out, "password")))
+            format!(
+                "ssh://{}:{}@{server}:{port}#{name}",
+                enc(s(out, "user")),
+                enc(s(out, "password"))
+            )
         }
         other => return Err(format!("{other} nodes have no share link")),
     };
@@ -372,8 +480,12 @@ pub fn share_link(node: &Node) -> Result<String, String> {
 /// The share link of a finished outbound (or endpoint) from a config.
 pub fn outbound_share_link(name: &str, ob: &Value) -> Result<String, String> {
     let peer = ob.get("peers").and_then(|p| p.get(0));
-    let server = ob.get("server").or_else(|| peer.and_then(|p| p.get("address")));
-    let port = ob.get("server_port").or_else(|| peer.and_then(|p| p.get("port")));
+    let server = ob
+        .get("server")
+        .or_else(|| peer.and_then(|p| p.get("address")));
+    let port = ob
+        .get("server_port")
+        .or_else(|| peer.and_then(|p| p.get("port")));
     let mut outbound = ob.clone();
     if let Some(o) = outbound.as_object_mut() {
         o.remove("tag");
@@ -381,7 +493,10 @@ pub fn outbound_share_link(name: &str, ob: &Value) -> Result<String, String> {
     share_link(&Node {
         name: name.to_string(),
         protocol: s(ob, "type").to_string(),
-        server: server.and_then(Value::as_str).unwrap_or_default().to_string(),
+        server: server
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         port: port.and_then(Value::as_u64).unwrap_or(0) as u16,
         outbound,
     })
@@ -421,7 +536,11 @@ mod tests {
         let shared = share_link(&a).unwrap();
         let b = parse_uri(&shared).unwrap_or_else(|e| panic!("{shared}: {e}"));
         assert_eq!(a.name, b.name, "{shared}");
-        assert_eq!((a.server.as_str(), a.port), (b.server.as_str(), b.port), "{shared}");
+        assert_eq!(
+            (a.server.as_str(), a.port),
+            (b.server.as_str(), b.port),
+            "{shared}"
+        );
         assert_eq!(normalized(&a), normalized(&b), "\n{link}\n{shared}");
     }
 

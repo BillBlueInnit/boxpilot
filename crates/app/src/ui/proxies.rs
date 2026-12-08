@@ -1,18 +1,22 @@
 use boxpilot_core::model::AutoStrategy;
 use boxpilot_core::{ProxyGroup, ProxyMember};
+use gpui_kit::AnimationExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
-use gpui_kit::AnimationExt as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, FontWeight, SharedString, SpringAnimation, Subscription, Window, div};
+use gpui_kit::{
+    App, Context, Entity, FontWeight, SharedString, SpringAnimation, Subscription, Window, div,
+};
 
 use super::anim;
+use super::layout::dp;
 use super::widgets::*;
 use crate::state::AppState;
 use crate::t;
-use super::layout::dp;
 
 pub struct ProxiesPage {
     state: Entity<AppState>,
@@ -33,65 +37,92 @@ impl ProxiesPage {
                 }
             }),
         ];
-        Self { state, group: None, search, _subs }
+        Self {
+            state,
+            group: None,
+            search,
+            _subs,
+        }
     }
 
-    fn group_tabs(&self, groups: &[ProxyGroup], current: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    fn group_tabs(
+        &self,
+        groups: &[ProxyGroup],
+        current: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let t = cx.theme();
-        h_flex().gap_2().flex_wrap().children(groups.iter().enumerate().map(|(i, g)| {
-            let selected = g.name == current;
-            let name = g.name.clone();
-            let (primary, border, muted_bg) = (t.primary, t.border, t.muted);
-            div()
-                .id(("group", i))
-                .px_3()
-                .py_1p5()
-                .rounded(t.radius)
-                .border_1()
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .text_sm()
-                .line_height(gpui_kit::relative(1.4))
-                .max_w(dp(260.))
-                .when(selected, |d| d.text_color(t.foreground).font_weight(FontWeight::MEDIUM))
-                .when(!selected, |d| d.text_color(t.muted_foreground).hover(|d| d.bg(muted_bg)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.group = Some(name.clone());
-                    cx.notify();
-                }))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .min_w_0()
-                        .child(div().min_w_0().truncate().child(outbound_label(&g.name)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .line_height(gpui_kit::relative(1.2))
-                                .text_color(t.muted_foreground)
-                                .child(g.members.len().to_string()),
-                        ),
-                )
-                // The highlight eases in and out instead of snapping.
-                .with_spring(
-                    SharedString::from(format!("tab-{}", g.name)),
-                    SpringAnimation::new(anim::SMOOTH).to(selected),
-                    move |d, p| {
-                        let p = p.0.clamp(0.0, 1.0);
-                        d.border_color(p.interpolate_hsla(border, primary)).bg(primary.opacity(0.08 * p))
-                    },
-                )
-        }))
+        h_flex()
+            .gap_2()
+            .flex_wrap()
+            .children(groups.iter().enumerate().map(|(i, g)| {
+                let selected = g.name == current;
+                let name = g.name.clone();
+                let (primary, border, muted_bg) = (t.primary, t.border, t.muted);
+                div()
+                    .id(("group", i))
+                    .px_3()
+                    .py_1p5()
+                    .rounded(t.radius)
+                    .border_1()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .text_sm()
+                    .line_height(gpui_kit::relative(1.4))
+                    .max_w(dp(260.))
+                    .when(selected, |d| {
+                        d.text_color(t.foreground).font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!selected, |d| {
+                        d.text_color(t.muted_foreground).hover(|d| d.bg(muted_bg))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.group = Some(name.clone());
+                        cx.notify();
+                    }))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .min_w_0()
+                            .child(div().min_w_0().truncate().child(outbound_label(&g.name)))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .line_height(gpui_kit::relative(1.2))
+                                    .text_color(t.muted_foreground)
+                                    .child(g.members.len().to_string()),
+                            ),
+                    )
+                    // The highlight eases in and out instead of snapping.
+                    .with_spring(
+                        SharedString::from(format!("tab-{}", g.name)),
+                        SpringAnimation::new(anim::SMOOTH).to(selected),
+                        move |d, p| {
+                            let p = p.0.clamp(0.0, 1.0);
+                            d.border_color(p.interpolate_hsla(border, primary))
+                                .bg(primary.opacity(0.08 * p))
+                        },
+                    )
+            }))
     }
 
-    fn node_card(&self, group: &ProxyGroup, idx: usize, member: &ProxyMember, groups: &[ProxyGroup], cx: &App) -> impl IntoElement {
+    fn node_card(
+        &self,
+        group: &ProxyGroup,
+        idx: usize,
+        member: &ProxyMember,
+        groups: &[ProxyGroup],
+        cx: &App,
+    ) -> impl IntoElement {
         let engine = self.state.read(cx).engine.clone();
         let t = cx.theme();
         let selected = member.name == group.now;
-        let country = (!member.is_group).then(|| engine.country(&member.name)).flatten();
+        let country = (!member.is_group)
+            .then(|| engine.country(&member.name))
+            .flatten();
         let measurable = !member.is_group && member.name != "direct";
         let subtitle = if member.is_group {
             groups
@@ -113,7 +144,9 @@ impl ProxiesPage {
             Some(Some(d)) => Metric::Ms(d),
         };
         let real = match engine.real_delay(&member.name) {
-            _ if engine.is_real_testing(&member.name) || engine.is_speed_testing(&member.name) => Metric::Testing,
+            _ if engine.is_real_testing(&member.name) || engine.is_speed_testing(&member.name) => {
+                Metric::Testing
+            }
             None => Metric::Untested,
             Some(None) => Metric::Failed,
             Some(Some(d)) => Metric::Ms(d),
@@ -130,16 +163,31 @@ impl ProxiesPage {
         let metrics = h_flex()
             .gap_1()
             .items_center()
-            .child(metric_chip(id("lat"), Lucide::Zap, latency, t!("tip.chip_latency"), cx, move |_, _| {
-                e1.test_delays(vec![n1.clone()])
-            }))
-            .child(metric_chip(id("real"), Lucide::Activity, real, t!("tip.chip_real"), cx, move |_, _| {
-                e2.test_real_latency(vec![n2.clone()])
-            }))
+            .child(metric_chip(
+                id("lat"),
+                Lucide::Zap,
+                latency,
+                t!("tip.chip_latency"),
+                cx,
+                move |_, _| e1.test_delays(vec![n1.clone()]),
+            ))
+            .child(metric_chip(
+                id("real"),
+                Lucide::Activity,
+                real,
+                t!("tip.chip_real"),
+                cx,
+                move |_, _| e2.test_real_latency(vec![n2.clone()]),
+            ))
             .child(div().flex_1())
-            .child(metric_chip(id("spd"), Lucide::Gauge, speed, t!("tip.speed_one"), cx, move |_, _| {
-                e3.speed_test(vec![n3.clone()])
-            }));
+            .child(metric_chip(
+                id("spd"),
+                Lucide::Gauge,
+                speed,
+                t!("tip.speed_one"),
+                cx,
+                move |_, _| e3.speed_test(vec![n3.clone()]),
+            ));
 
         let selectable = group.selectable();
         let (g, n) = (group.name.clone(), member.name.clone());
@@ -157,7 +205,9 @@ impl ProxiesPage {
             .when(selectable, |d| {
                 // Hover lights the edge in the theme colour (a shadow would show
                 // through the translucent card and grey it).
-                d.cursor_pointer().hover(move |d| d.border_color(primary.opacity(0.5))).on_click(move |_, _, _| e_sel.select_proxy(&g, &n))
+                d.cursor_pointer()
+                    .hover(move |d| d.border_color(primary.opacity(0.5)))
+                    .on_click(move |_, _, _| e_sel.select_proxy(&g, &n))
             })
             .child(
                 v_flex()
@@ -168,14 +218,22 @@ impl ProxiesPage {
                             .gap_2()
                             .items_center()
                             .when_some(country, |d, c| {
-                                d.child(country_badge(&c, SharedString::from(format!("cc-{}-{idx}", group.name)), cx))
+                                d.child(country_badge(
+                                    &c,
+                                    SharedString::from(format!("cc-{}-{idx}", group.name)),
+                                    cx,
+                                ))
                             })
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .text_sm()
-                                    .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
                                     .truncate()
                                     .child(outbound_label(&member.name)),
                             )
@@ -192,20 +250,38 @@ impl ProxiesPage {
                                         .opacity(0.)
                                         .group_hover("node-card", |s| s.opacity(1.))
                                         .hover(|d| d.bg(t.muted).text_color(t.foreground))
-                                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(t!("tip.share")).build(window, cx))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(t!(
+                                                "tip.share"
+                                            ))
+                                            .build(window, cx)
+                                        })
                                         .on_click(move |_, window, cx| {
                                             cx.stop_propagation();
-                                            let link = e_share.share_link_for(&n_share).map_err(|e| format!("{e:#}"));
+                                            let link = e_share
+                                                .share_link_for(&n_share)
+                                                .map_err(|e| format!("{e:#}"));
                                             super::local_nodes::copy_link(link, window, cx);
                                         })
                                         .child(extra_icon(Lucide::Share2).xsmall()),
                                 )
                             })
                             .when(selected, |d| {
-                                d.child(div().flex_none().text_color(t.primary).child(IconName::Check))
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(t.primary)
+                                        .child(IconName::Check),
+                                )
                             }),
                     )
-                    .child(div().text_xs().text_color(t.muted_foreground).truncate().child(subtitle))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.muted_foreground)
+                            .truncate()
+                            .child(subtitle),
+                    )
                     .child(div().flex_1())
                     .when(measurable, |d| d.child(metrics)),
             )
@@ -214,7 +290,8 @@ impl ProxiesPage {
                 SpringAnimation::new(anim::SMOOTH).to(selected),
                 move |d, p| {
                     let p = p.0.clamp(0.0, 1.0);
-                    d.border_color(p.interpolate_hsla(border, primary)).bg(p.interpolate_hsla(bg, primary.opacity(0.07)))
+                    d.border_color(p.interpolate_hsla(border, primary))
+                        .bg(p.interpolate_hsla(bg, primary.opacity(0.07)))
                 },
             )
     }
@@ -240,16 +317,30 @@ fn pick_line(
     if manual {
         strategies.push((t!("auto.manual").into(), None));
     }
-    strategies.extend(AutoStrategy::ALL.iter().map(|a| (SharedString::from(auto_label(*a)), Some(*a))));
+    strategies.extend(
+        AutoStrategy::ALL
+            .iter()
+            .map(|a| (SharedString::from(auto_label(*a)), Some(*a))),
+    );
     // (label, code); the dropdown carries the index, since codes are strings.
-    let mut regions: Vec<(SharedString, String)> = vec![(t!("auto.region_any").into(), String::new())];
-    regions.extend(engine.country_counts().into_iter().map(|(code, n)| (SharedString::from(format!("{code} · {n}")), code)));
+    let mut regions: Vec<(SharedString, String)> =
+        vec![(t!("auto.region_any").into(), String::new())];
+    regions.extend(
+        engine
+            .country_counts()
+            .into_iter()
+            .map(|(code, n)| (SharedString::from(format!("{code} · {n}")), code)),
+    );
     if !region.is_empty() && !regions.iter().any(|(_, c)| c == region) {
         regions.push((SharedString::from(region.to_string()), region.to_string()));
     }
     let current_region = regions.iter().position(|(_, c)| c == region).unwrap_or(0);
     let region_codes: Vec<String> = regions.iter().map(|(_, c)| c.clone()).collect();
-    let region_options: Vec<(SharedString, usize)> = regions.into_iter().enumerate().map(|(i, (label, _))| (label, i)).collect();
+    let region_options: Vec<(SharedString, usize)> = regions
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, _))| (label, i))
+        .collect();
     let hint = pick.map_or(t!("auto.manual_hint"), auto_hint);
     let (set_mode, set_region) = (set.clone(), set);
     let region_now = region.to_string();
@@ -260,21 +351,37 @@ fn pick_line(
         .min_w_0()
         .text_sm()
         .text_color(t.muted_foreground)
-        .child(choice(SharedString::from(format!("{id}-strategy")), pick, strategies, move |v, _, _| set_mode(v, region_now.clone())))
+        .child(choice(
+            SharedString::from(format!("{id}-strategy")),
+            pick,
+            strategies,
+            move |v, _, _| set_mode(v, region_now.clone()),
+        ))
         .when(pick.is_some(), |d| {
-            d.child(choice(SharedString::from(format!("{id}-region")), current_region, region_options, move |i, _, _| {
-                set_region(pick, region_codes.get(i).cloned().unwrap_or_default())
-            }))
+            d.child(choice(
+                SharedString::from(format!("{id}-region")),
+                current_region,
+                region_options,
+                move |i, _, _| set_region(pick, region_codes.get(i).cloned().unwrap_or_default()),
+            ))
         })
         .child(
             div()
                 .id(SharedString::from(format!("{id}-hint")))
                 .flex_none()
                 .child(IconName::Info)
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx)),
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx)
+                }),
         )
         .child("·")
-        .child(div().min_w_0().truncate().text_color(t.foreground).child(t!("proxies.current", outbound_label(&group.now))))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(t.foreground)
+                .child(t!("proxies.current", outbound_label(&group.now))),
+        )
 }
 
 fn auto_label(a: AutoStrategy) -> &'static str {
@@ -348,7 +455,13 @@ impl Render for ProxiesPage {
             .unwrap_or_default();
         let Some(group) = groups.iter().find(|g| g.name == current).cloned() else {
             return page(t!("nav.proxies"), None, vec![], cx)
-                .child(card(cx).child(empty_state(IconName::Inbox, t!("proxies.loading"), "", None, cx)))
+                .child(card(cx).child(empty_state(
+                    IconName::Inbox,
+                    t!("proxies.loading"),
+                    "",
+                    None,
+                    cx,
+                )))
                 .into_any_element();
         };
         let filter = self.search.read(cx).value().to_lowercase();
@@ -360,7 +473,9 @@ impl Render for ProxiesPage {
             .filter(|(_, m)| {
                 filter.is_empty()
                     || m.name.to_lowercase().contains(&filter)
-                    || engine.country(&m.name).is_some_and(|c| c.code.eq_ignore_ascii_case(&filter))
+                    || engine
+                        .country(&m.name)
+                        .is_some_and(|c| c.code.eq_ignore_ascii_case(&filter))
             })
             .collect();
         let testable: Vec<String> = group
@@ -376,13 +491,23 @@ impl Render for ProxiesPage {
         let e_speed = engine.clone();
         let e_real = engine.clone();
         // Speed tests download data, so only what is on screen.
-        let speed_targets: Vec<String> =
-            members.iter().filter(|(_, m)| !m.is_group && m.name != "direct").map(|(_, m)| m.name.clone()).collect();
+        let speed_targets: Vec<String> = members
+            .iter()
+            .filter(|(_, m)| !m.is_group && m.name != "direct")
+            .map(|(_, m)| m.name.clone())
+            .collect();
         let tabs = self.group_tabs(&groups, &current, cx).into_any_element();
         let t = cx.theme();
 
         let actions = vec![
-            div().w(dp(220.)).child(blur_on_outside_click(&self.search, Input::new(&self.search).small().cleanable(true), cx)).into_any_element(),
+            div()
+                .w(dp(220.))
+                .child(blur_on_outside_click(
+                    &self.search,
+                    Input::new(&self.search).small().cleanable(true),
+                    cx,
+                ))
+                .into_any_element(),
             btn("test-latency")
                 .small()
                 .icon(extra_icon(Lucide::Zap))
@@ -427,7 +552,11 @@ impl Render for ProxiesPage {
 
         page(
             t!("nav.proxies"),
-            Some(t!("proxies.subtitle", groups.len(), mode_label(engine.settings().mode))),
+            Some(t!(
+                "proxies.subtitle",
+                groups.len(),
+                mode_label(engine.settings().mode)
+            )),
             actions,
             cx,
         )
@@ -441,30 +570,56 @@ impl Render for ProxiesPage {
                     s.auto_region = region;
                 })
             });
-            pick_line("auto", &engine, &group, Some(s.auto_strategy), false, &s.auto_region, set, cx).into_any_element()
+            pick_line(
+                "auto",
+                &engine,
+                &group,
+                Some(s.auto_strategy),
+                false,
+                &s.auto_region,
+                set,
+                cx,
+            )
+            .into_any_element()
         } else if let Some(rule_set) = engine.rule_group(&group.name) {
             let e = engine.clone();
             let id = rule_set.id.clone();
-            let set: SetPick = std::rc::Rc::new(move |pick, region| e.set_rule_group_pick(&id, pick, &region));
+            let set: SetPick =
+                std::rc::Rc::new(move |pick, region| e.set_rule_group_pick(&id, pick, &region));
             let state_nav = self.state.clone();
             h_flex()
                 .gap_2()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .child(pick_line("rule-group", &engine, &group, rule_set.pick, true, &rule_set.region, set, cx))
+                .child(pick_line(
+                    "rule-group",
+                    &engine,
+                    &group,
+                    rule_set.pick,
+                    true,
+                    &rule_set.region,
+                    set,
+                    cx,
+                ))
                 .child(
                     h_flex()
                         .gap_1p5()
                         .items_center()
-                        .child(pill(t!("proxies.from_rule"), t.primary, t.primary.opacity(0.1)))
+                        .child(pill(
+                            t!("proxies.from_rule"),
+                            t.primary,
+                            t.primary.opacity(0.1),
+                        ))
                         .child(
                             btn("goto-rules")
                                 .ghost()
                                 .xsmall()
                                 .label(t!("proxies.edit_in_rules"))
                                 .on_click(move |_, _, cx| {
-                                    state_nav.update(cx, |s, cx| s.set_page(crate::state::Page::Rules, cx));
+                                    state_nav.update(cx, |s, cx| {
+                                        s.set_page(crate::state::Page::Rules, cx)
+                                    });
                                 }),
                         ),
                 )
@@ -472,26 +627,43 @@ impl Render for ProxiesPage {
         } else if let Some(custom_group) = engine.custom_rule_group_for_tag(&group.name) {
             let e = engine.clone();
             let id = custom_group.id.clone();
-            let set: SetPick = std::rc::Rc::new(move |pick, region| e.set_custom_rule_group_pick(&id, pick, &region));
+            let set: SetPick = std::rc::Rc::new(move |pick, region| {
+                e.set_custom_rule_group_pick(&id, pick, &region)
+            });
             let state_nav = self.state.clone();
             h_flex()
                 .gap_2()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .child(pick_line("custom-group", &engine, &group, custom_group.pick, true, &custom_group.region, set, cx))
+                .child(pick_line(
+                    "custom-group",
+                    &engine,
+                    &group,
+                    custom_group.pick,
+                    true,
+                    &custom_group.region,
+                    set,
+                    cx,
+                ))
                 .child(
                     h_flex()
                         .gap_1p5()
                         .items_center()
-                        .child(pill(t!("proxies.from_custom_group"), t.primary, t.primary.opacity(0.1)))
+                        .child(pill(
+                            t!("proxies.from_custom_group"),
+                            t.primary,
+                            t.primary.opacity(0.1),
+                        ))
                         .child(
                             btn("goto-custom-rules")
                                 .ghost()
                                 .xsmall()
                                 .label(t!("proxies.edit_in_rules"))
                                 .on_click(move |_, _, cx| {
-                                    state_nav.update(cx, |s, cx| s.set_page(crate::state::Page::Rules, cx));
+                                    state_nav.update(cx, |s, cx| {
+                                        s.set_page(crate::state::Page::Rules, cx)
+                                    });
                                 }),
                         ),
                 )
@@ -503,17 +675,32 @@ impl Render for ProxiesPage {
                 .min_w_0()
                 .text_sm()
                 .text_color(t.muted_foreground)
-                .child(div().flex_none().child(if group.selectable() { t!("proxies.selector") } else { t!("proxies.urltest") }))
+                .child(div().flex_none().child(if group.selectable() {
+                    t!("proxies.selector")
+                } else {
+                    t!("proxies.urltest")
+                }))
                 .child("·")
-                .child(div().min_w_0().truncate().text_color(t.foreground).child(t!("proxies.current", outbound_label(&group.now))))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.foreground)
+                        .child(t!("proxies.current", outbound_label(&group.now))),
+                )
                 .into_any_element()
         })
         .child(
-            div().grid().grid_cols(cols).gap_3().children(
-                members
-                    .iter()
-                    .map(|(i, m)| div().min_w_0().h_full().child(self.node_card(&group, *i, m, &groups, cx))),
-            ),
+            div()
+                .grid()
+                .grid_cols(cols)
+                .gap_3()
+                .children(members.iter().map(|(i, m)| {
+                    div()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.node_card(&group, *i, m, &groups, cx))
+                })),
         )
         .into_any_element()
     }

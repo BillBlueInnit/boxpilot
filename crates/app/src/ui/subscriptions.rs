@@ -7,7 +7,9 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, SharedString,
@@ -15,10 +17,10 @@ use gpui_kit::{
 };
 
 use super::anim;
+use super::layout::dp;
 use super::widgets::*;
 use crate::state::AppState;
 use crate::t;
-use super::layout::dp;
 
 pub struct SubscriptionsPage {
     state: Entity<AppState>,
@@ -30,10 +32,20 @@ impl SubscriptionsPage {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         let _sub = cx.observe(&state, |_, _, cx| cx.notify());
-        Self { state, sel: Selection::default(), _sub }
+        Self {
+            state,
+            sel: Selection::default(),
+            _sub,
+        }
     }
 
-    fn sub_card(&self, sub: &Subscription, idx: usize, this: WeakEntity<Self>, cx: &App) -> impl IntoElement {
+    fn sub_card(
+        &self,
+        sub: &Subscription,
+        idx: usize,
+        this: WeakEntity<Self>,
+        cx: &App,
+    ) -> impl IntoElement {
         let selecting = self.sel.active;
         let selected = self.sel.ids.contains(&sub.id);
         let engine = self.state.read(cx).engine.clone();
@@ -52,7 +64,11 @@ impl SubscriptionsPage {
             if sub.auto_update && sub.interval_min > 0 {
                 meta.push(t!("meta.every", fmt_interval(sub.interval_min)));
                 if let Some(due) = sub.next_due().filter(|_| sub.enabled) {
-                    meta.push(if due <= now { t!("meta.due_now").to_string() } else { t!("meta.next_in", fmt_span(due - now)) });
+                    meta.push(if due <= now {
+                        t!("meta.due_now").to_string()
+                    } else {
+                        t!("meta.next_in", fmt_span(due - now))
+                    });
                 }
             } else {
                 meta.push(t!("meta.auto_off").to_string());
@@ -62,8 +78,18 @@ impl SubscriptionsPage {
             }
         }
 
-        let (e_toggle, e_update, e_delete, e_links) = (engine.clone(), engine.clone(), engine.clone(), engine.clone());
-        let (id1, id2, id3, id4) = (sub.id.clone(), sub.id.clone(), sub.id.clone(), sub.id.clone());
+        let (e_toggle, e_update, e_delete, e_links) = (
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+        );
+        let (id1, id2, id3, id4) = (
+            sub.id.clone(),
+            sub.id.clone(),
+            sub.id.clone(),
+            sub.id.clone(),
+        );
         let edit_sub = sub.clone();
         let url = sub.url.clone();
         let name_for_delete = sub.name.clone();
@@ -81,14 +107,19 @@ impl SubscriptionsPage {
                     });
                 })
             })
-            .when(selected, |d| d.border_color(t.primary).bg(t.primary.opacity(0.05)))
+            .when(selected, |d| {
+                d.border_color(t.primary).bg(t.primary.opacity(0.05))
+            })
             .child(
                 h_flex()
                     .gap_3()
                     .items_center()
                     .when(selecting, |d| {
                         // Display only: the whole card handles the click.
-                        d.child(Checkbox::new(SharedString::from(format!("pick-{idx}"))).checked(selected))
+                        d.child(
+                            Checkbox::new(SharedString::from(format!("pick-{idx}")))
+                                .checked(selected),
+                        )
                     })
                     .child(
                         div()
@@ -100,7 +131,11 @@ impl SubscriptionsPage {
                             .flex_none()
                             .items_center()
                             .justify_center()
-                            .child(if remote { extra_icon(Lucide::Rss) } else { IconName::File.into() }),
+                            .child(if remote {
+                                extra_icon(Lucide::Rss)
+                            } else {
+                                IconName::File.into()
+                            }),
                     )
                     .child(
                         v_flex()
@@ -117,13 +152,35 @@ impl SubscriptionsPage {
                                             .min_w_0()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .truncate()
-                                            .child(if sub.name.is_empty() { t!("subs.untitled").to_string() } else { sub.display_name() }),
+                                            .child(if sub.name.is_empty() {
+                                                t!("subs.untitled").to_string()
+                                            } else {
+                                                sub.display_name()
+                                            }),
                                     )
-                                    .when(!remote, |d| d.child(pill(t!("subs.local"), t.muted_foreground, t.muted)))
-                                    .when(read_only, |d| d.child(pill(t!("subs.recovery"), t.danger, t.danger.opacity(0.12))))
-                                    .when(updating, |d| d.child(pill(t!("subs.updating"), t.info, t.info.opacity(0.12))))
+                                    .when(!remote, |d| {
+                                        d.child(pill(t!("subs.local"), t.muted_foreground, t.muted))
+                                    })
+                                    .when(read_only, |d| {
+                                        d.child(pill(
+                                            t!("subs.recovery"),
+                                            t.danger,
+                                            t.danger.opacity(0.12),
+                                        ))
+                                    })
+                                    .when(updating, |d| {
+                                        d.child(pill(
+                                            t!("subs.updating"),
+                                            t.info,
+                                            t.info.opacity(0.12),
+                                        ))
+                                    })
                                     .when(sub.last_error.is_some() && !updating, |d| {
-                                        d.child(pill(t!("subs.update_failed"), t.danger, t.danger.opacity(0.12)))
+                                        d.child(pill(
+                                            t!("subs.update_failed"),
+                                            t.danger,
+                                            t.danger.opacity(0.12),
+                                        ))
                                     }),
                             )
                             .child(
@@ -131,78 +188,111 @@ impl SubscriptionsPage {
                                     .text_xs()
                                     .text_color(t.muted_foreground)
                                     .truncate()
-                                    .child(if remote { sub.source_host() } else { t!("subs.pasted").to_string() }),
+                                    .child(if remote {
+                                        sub.source_host()
+                                    } else {
+                                        t!("subs.pasted").to_string()
+                                    }),
                             ),
                     )
-                    .when(!selecting && !read_only, |d| d.child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .flex_none()
-                            .child(
-                                Toggle::new(SharedString::from(format!("en-{idx}")))
-                                    .checked(sub.enabled)
-                                    .tooltip(t!("tip.enabled"))
-                                    .on_change(move |v, _, _| e_toggle.set_subscription_enabled(&id1, *v)),
-                            )
-                            .when(remote, |d| {
-                                d.child(
-                                    btn(SharedString::from(format!("copy-{idx}")))
+                    .when(!selecting && !read_only, |d| {
+                        d.child(
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .flex_none()
+                                .child(
+                                    Toggle::new(SharedString::from(format!("en-{idx}")))
+                                        .checked(sub.enabled)
+                                        .tooltip(t!("tip.enabled"))
+                                        .on_change(move |v, _, _| {
+                                            e_toggle.set_subscription_enabled(&id1, *v)
+                                        }),
+                                )
+                                .when(remote, |d| {
+                                    d.child(
+                                        btn(SharedString::from(format!("copy-{idx}")))
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::Copy)
+                                            .tooltip(t!("tip.copy_url"))
+                                            .on_click(move |_, window, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    url.clone(),
+                                                ));
+                                                super::toast::info(
+                                                    t!("subs.url_copied"),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                    )
+                                    .child(
+                                        btn(SharedString::from(format!("upd-{idx}")))
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::RefreshCw)
+                                            .tooltip(t!("tip.update_now"))
+                                            .loading(updating)
+                                            .on_click(move |_, _, _| {
+                                                e_update.update_subscription(&id2)
+                                            }),
+                                    )
+                                })
+                                .child(
+                                    btn(SharedString::from(format!("links-{idx}")))
                                         .ghost()
                                         .small()
-                                        .icon(IconName::Copy)
-                                        .tooltip(t!("tip.copy_url"))
+                                        .icon(extra_icon(Lucide::Share2))
+                                        .tooltip(t!("tip.copy_links"))
+                                        .disabled(sub.node_count == 0)
                                         .on_click(move |_, window, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                                            super::toast::info(t!("subs.url_copied"), window, cx);
+                                            let nodes = e_links.nodes(&id4);
+                                            super::local_nodes::copy_links(&nodes, window, cx);
                                         }),
                                 )
                                 .child(
-                                    btn(SharedString::from(format!("upd-{idx}")))
+                                    btn(SharedString::from(format!("edit-{idx}")))
                                         .ghost()
                                         .small()
-                                        .icon(IconName::RefreshCw)
-                                        .tooltip(t!("tip.update_now"))
-                                        .loading(updating)
-                                        .on_click(move |_, _, _| e_update.update_subscription(&id2)),
+                                        .icon(extra_icon(Lucide::Pencil))
+                                        .tooltip(t!("tip.edit"))
+                                        .on_click(move |_, window, cx| {
+                                            open_editor(Some(edit_sub.clone()), None, window, cx)
+                                        }),
                                 )
-                            })
-                            .child(
-                                btn(SharedString::from(format!("links-{idx}")))
-                                    .ghost()
-                                    .small()
-                                    .icon(extra_icon(Lucide::Share2))
-                                    .tooltip(t!("tip.copy_links"))
-                                    .disabled(sub.node_count == 0)
-                                    .on_click(move |_, window, cx| {
-                                        let nodes = e_links.nodes(&id4);
-                                        super::local_nodes::copy_links(&nodes, window, cx);
-                                    }),
-                            )
-                            .child(
-                                btn(SharedString::from(format!("edit-{idx}")))
-                                    .ghost()
-                                    .small()
-                                    .icon(extra_icon(Lucide::Pencil))
-                                    .tooltip(t!("tip.edit"))
-                                    .on_click(move |_, window, cx| open_editor(Some(edit_sub.clone()), None, window, cx)),
-                            )
-                            .child(
-                                btn(SharedString::from(format!("del-{idx}")))
-                                    .ghost()
-                                    .small()
-                                    .icon(extra_icon(Lucide::Trash))
-                                    .tooltip(t!("tip.delete"))
-                                    .on_click(move |_, window, cx| {
-                                        let (engine, id) = (e_delete.clone(), id3.clone());
-                                        confirm_delete(t!("subs.delete_title"), t!("subs.delete_body", name_for_delete), move |_| engine.remove_subscription(&id), window, cx);
-                                    }),
-                            ),
-                    )),
+                                .child(
+                                    btn(SharedString::from(format!("del-{idx}")))
+                                        .ghost()
+                                        .small()
+                                        .icon(extra_icon(Lucide::Trash))
+                                        .tooltip(t!("tip.delete"))
+                                        .on_click(move |_, window, cx| {
+                                            let (engine, id) = (e_delete.clone(), id3.clone());
+                                            confirm_delete(
+                                                t!("subs.delete_title"),
+                                                t!("subs.delete_body", name_for_delete),
+                                                move |_| engine.remove_subscription(&id),
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                ),
+                        )
+                    }),
             )
-            .child(div().text_xs().text_color(t.muted_foreground).child(meta.join("  ·  ")))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.muted_foreground)
+                    .child(meta.join("  ·  ")),
+            )
             .when_some(sub.info.clone(), |d, info| {
-                let pct = if info.total > 0 { info.used() as f32 / info.total as f32 * 100.0 } else { 0.0 };
+                let pct = if info.total > 0 {
+                    info.used() as f32 / info.total as f32 * 100.0
+                } else {
+                    0.0
+                };
                 let mut text = if info.total > 0 {
                     t!("usage.of", fmt_bytes(info.used()), fmt_bytes(info.total))
                 } else {
@@ -212,7 +302,11 @@ impl SubscriptionsPage {
                 if info.expire > 0 {
                     let left = info.expire - now;
                     expiring = left < 7 * 86400;
-                    let rel = if left > 0 { t!("usage.left", fmt_span(left)) } else { t!("usage.expired").to_string() };
+                    let rel = if left > 0 {
+                        t!("usage.left", fmt_span(left))
+                    } else {
+                        t!("usage.expired").to_string()
+                    };
                     text.push_str("  ·  ");
                     text.push_str(&t!("usage.expires", fmt_date(info.expire), rel));
                 }
@@ -220,8 +314,19 @@ impl SubscriptionsPage {
                 d.child(
                     v_flex()
                         .gap_1()
-                        .when(info.total > 0, |d| d.child(progress_bar(("usage", idx), pct, bar_c, cx)))
-                        .child(div().text_xs().text_color(if expiring { t.warning } else { t.muted_foreground }).child(text)),
+                        .when(info.total > 0, |d| {
+                            d.child(progress_bar(("usage", idx), pct, bar_c, cx))
+                        })
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if expiring {
+                                    t.warning
+                                } else {
+                                    t.muted_foreground
+                                })
+                                .child(text),
+                        ),
                 )
             })
             .when_some(sub.last_error.as_deref().filter(|_| !updating), |d, err| {
@@ -253,19 +358,22 @@ pub fn confirm_delete(
         dialog
             .title(title)
             .w(dp(440.))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(body.clone()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(body.clone()),
+            )
             .footer(
-                DialogFooter::new()
-                    .child(super::cancel_button())
-                    .child(
-                        btn("confirm-delete")
-                            .danger()
-                            .label(t!("btn.delete"))
-                            .on_click(move |_, window, cx| {
-                                on_confirm(cx);
-                                window.close_dialog(cx);
-                            }),
-                    ),
+                DialogFooter::new().child(super::cancel_button()).child(
+                    btn("confirm-delete")
+                        .danger()
+                        .label(t!("btn.delete"))
+                        .on_click(move |_, window, cx| {
+                            on_confirm(cx);
+                            window.close_dialog(cx);
+                        }),
+                ),
             )
     });
 }
@@ -296,7 +404,11 @@ impl Render for SubscriptionsPage {
                     select_all: Rc::new(move |all, _, cx| {
                         let order = order.clone();
                         let _ = this_all.update(cx, |page, cx| {
-                            page.sel.ids = if all { order.into_iter().collect() } else { Default::default() };
+                            page.sel.ids = if all {
+                                order.into_iter().collect()
+                            } else {
+                                Default::default()
+                            };
                             cx.notify();
                         });
                     }),
@@ -330,89 +442,117 @@ impl Render for SubscriptionsPage {
         } else {
             let this_sel = this.clone();
             vec![
-            btn("select-subs")
-                .small()
-                .ghost()
-                .icon(extra_icon(Lucide::ListChecks))
-                .label(t!("btn.select"))
-                .disabled(subs.is_empty())
-                .on_click(move |_, _, cx| {
-                    let _ = this_sel.update(cx, |page, cx| {
-                        page.sel.active = true;
-                        cx.notify();
-                    });
-                })
-                .into_any_element(),
-            btn("paste-sub")
-                .small()
-                .icon(extra_icon(Lucide::ClipboardPaste))
-                .label(t!("btn.paste"))
-                .tooltip(t!("tip.paste"))
-                .on_click(|_, window, cx| {
-                    let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-                    let text = text.trim().to_string();
-                    let node_links = super::local_nodes::is_node_links(&text);
-                    let url = !text.contains('\n') && (text.starts_with("http://") || text.starts_with("https://"));
-                    // A lone http(s) link with a #name is an HTTP proxy, not a subscription.
-                    if url && !(node_links && text.contains('#')) {
-                        open_editor(None, Some(Prefill::Url(text)), window, cx);
-                    } else if node_links {
-                        super::local_nodes::open_add_node(Some(text), window, cx);
-                    } else if !text.is_empty() {
-                        open_editor(None, Some(Prefill::Content(text)), window, cx);
-                    } else {
-                        super::toast::info(t!("subs.clipboard_empty"), window, cx);
-                    }
-                })
-                .into_any_element(),
-            btn("update-all")
-                .small()
-                .icon(IconName::RefreshCw)
-                .label(t!("btn.update_all"))
-                .loading(updating)
-                .disabled(remote == 0)
-                .on_click(move |_, _, _| e.update_all())
-                .into_any_element(),
-            dropdown_popover(
-                "add-sub",
-                gpui_kit::Anchor::TopRight,
-                btn("add-sub")
+                btn("select-subs")
                     .small()
-                    .primary()
-                    .accessibility_label(t!("btn.add"))
-                    .pl_2()
-                    .pr(dp(7.))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(gpui_kit::component::Icon::new(IconName::Plus).small())
-                            .child(t!("btn.add"))
-                            .child(gpui_kit::component::Icon::new(IconName::ChevronDown).xsmall().opacity(0.8)),
-                    ),
-                |popover, _, cx| {
-                    let fg = cx.theme().muted_foreground;
-                    vec![
-                        dropdown_item(
-                            "add-sub-item",
-                            Some(div().text_color(fg).flex().items_center().child(extra_icon(Lucide::Rss).small()).into_any_element()),
-                            div().whitespace_nowrap().child(t!("btn.add_subscription")).into_any_element(),
-                            popover.clone(),
-                            |window, cx| open_editor(None, None, window, cx),
-                            cx,
+                    .ghost()
+                    .icon(extra_icon(Lucide::ListChecks))
+                    .label(t!("btn.select"))
+                    .disabled(subs.is_empty())
+                    .on_click(move |_, _, cx| {
+                        let _ = this_sel.update(cx, |page, cx| {
+                            page.sel.active = true;
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element(),
+                btn("paste-sub")
+                    .small()
+                    .icon(extra_icon(Lucide::ClipboardPaste))
+                    .label(t!("btn.paste"))
+                    .tooltip(t!("tip.paste"))
+                    .on_click(|_, window, cx| {
+                        let text = cx
+                            .read_from_clipboard()
+                            .and_then(|c| c.text())
+                            .unwrap_or_default();
+                        let text = text.trim().to_string();
+                        let node_links = super::local_nodes::is_node_links(&text);
+                        let url = !text.contains('\n')
+                            && (text.starts_with("http://") || text.starts_with("https://"));
+                        // A lone http(s) link with a #name is an HTTP proxy, not a subscription.
+                        if url && !(node_links && text.contains('#')) {
+                            open_editor(None, Some(Prefill::Url(text)), window, cx);
+                        } else if node_links {
+                            super::local_nodes::open_add_node(Some(text), window, cx);
+                        } else if !text.is_empty() {
+                            open_editor(None, Some(Prefill::Content(text)), window, cx);
+                        } else {
+                            super::toast::info(t!("subs.clipboard_empty"), window, cx);
+                        }
+                    })
+                    .into_any_element(),
+                btn("update-all")
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label(t!("btn.update_all"))
+                    .loading(updating)
+                    .disabled(remote == 0)
+                    .on_click(move |_, _, _| e.update_all())
+                    .into_any_element(),
+                dropdown_popover(
+                    "add-sub",
+                    gpui_kit::Anchor::TopRight,
+                    btn("add-sub")
+                        .small()
+                        .primary()
+                        .accessibility_label(t!("btn.add"))
+                        .pl_2()
+                        .pr(dp(7.))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(gpui_kit::component::Icon::new(IconName::Plus).small())
+                                .child(t!("btn.add"))
+                                .child(
+                                    gpui_kit::component::Icon::new(IconName::ChevronDown)
+                                        .xsmall()
+                                        .opacity(0.8),
+                                ),
                         ),
-                        dropdown_item(
-                            "add-node-item",
-                            Some(div().text_color(fg).flex().items_center().child(extra_icon(Lucide::ServerPlus).small()).into_any_element()),
-                            div().whitespace_nowrap().child(t!("btn.add_node")).into_any_element(),
-                            popover.clone(),
-                            |window, cx| super::local_nodes::open_add_node(None, window, cx),
-                            cx,
-                        ),
-                    ]
-                },
-            )
-            .into_any_element(),
+                    |popover, _, cx| {
+                        let fg = cx.theme().muted_foreground;
+                        vec![
+                            dropdown_item(
+                                "add-sub-item",
+                                Some(
+                                    div()
+                                        .text_color(fg)
+                                        .flex()
+                                        .items_center()
+                                        .child(extra_icon(Lucide::Rss).small())
+                                        .into_any_element(),
+                                ),
+                                div()
+                                    .whitespace_nowrap()
+                                    .child(t!("btn.add_subscription"))
+                                    .into_any_element(),
+                                popover.clone(),
+                                |window, cx| open_editor(None, None, window, cx),
+                                cx,
+                            ),
+                            dropdown_item(
+                                "add-node-item",
+                                Some(
+                                    div()
+                                        .text_color(fg)
+                                        .flex()
+                                        .items_center()
+                                        .child(extra_icon(Lucide::ServerPlus).small())
+                                        .into_any_element(),
+                                ),
+                                div()
+                                    .whitespace_nowrap()
+                                    .child(t!("btn.add_node"))
+                                    .into_any_element(),
+                                popover.clone(),
+                                |window, cx| super::local_nodes::open_add_node(None, window, cx),
+                                cx,
+                            ),
+                        ]
+                    },
+                )
+                .into_any_element(),
             ]
         };
         let subtitle = t!("subs.subtitle", subs.len(), engine.total_nodes());
@@ -421,38 +561,51 @@ impl Render for SubscriptionsPage {
         let read_only = engine.subscriptions_read_only();
         let actions = if read_only { Vec::new() } else { actions };
         page(t!("nav.subscriptions"), Some(subtitle), actions, cx)
-            .children(engine.recovery_messages().into_iter().map(|issue| {
-                card(cx).child(t!("notice.storage_recovery", issue))
-            }))
+            .children(
+                engine
+                    .recovery_messages()
+                    .into_iter()
+                    .map(|issue| card(cx).child(t!("notice.storage_recovery", issue))),
+            )
             .when(subs.is_empty() && !has_local && !read_only, |d| {
-                d.child(card(cx).child(empty_state(
-                    extra_icon(Lucide::Rss),
-                    t!("subs.empty_title"),
-                    t!("subs.empty_hint"),
-                    Some(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                btn("empty-add")
-                                    .primary()
-                                    .icon(IconName::Plus)
-                                    .label(t!("btn.add_subscription"))
-                                    .on_click(|_, window, cx| open_editor(None, None, window, cx)),
-                            )
-                            .child(
-                                btn("empty-add-node")
-                                    .icon(extra_icon(Lucide::ServerPlus))
-                                    .label(t!("btn.add_node"))
-                                    .on_click(|_, window, cx| super::local_nodes::open_add_node(None, window, cx)),
-                            )
-                            .into_any_element(),
-                    ),
-                    cx,
-                )))
+                d.child(
+                    card(cx).child(empty_state(
+                        extra_icon(Lucide::Rss),
+                        t!("subs.empty_title"),
+                        t!("subs.empty_hint"),
+                        Some(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    btn("empty-add")
+                                        .primary()
+                                        .icon(IconName::Plus)
+                                        .label(t!("btn.add_subscription"))
+                                        .on_click(|_, window, cx| {
+                                            open_editor(None, None, window, cx)
+                                        }),
+                                )
+                                .child(
+                                    btn("empty-add-node")
+                                        .icon(extra_icon(Lucide::ServerPlus))
+                                        .label(t!("btn.add_node"))
+                                        .on_click(|_, window, cx| {
+                                            super::local_nodes::open_add_node(None, window, cx)
+                                        }),
+                                )
+                                .into_any_element(),
+                        ),
+                        cx,
+                    )),
+                )
             })
-            .child(v_flex().gap_3().children(subs.iter().enumerate().map(|(i, s)| {
-                self.sub_card(s, i, this.clone(), cx)
-            })))
+            .child(
+                v_flex().gap_3().children(
+                    subs.iter()
+                        .enumerate()
+                        .map(|(i, s)| self.sub_card(s, i, this.clone(), cx)),
+                ),
+            )
             .when_some(local, |d, local| d.child(local))
     }
 }
@@ -481,14 +634,20 @@ pub struct SubEditor {
 }
 
 impl SubEditor {
-    fn new(original: Option<Subscription>, prefill: Option<Prefill>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        original: Option<Subscription>,
+        prefill: Option<Prefill>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let engine = AppState::engine(cx);
         let settings = engine.settings();
         let base = original.clone().unwrap_or_else(|| Subscription {
             interval_min: settings.sub_default_interval_min,
             ..Default::default()
         });
-        let local = original.as_ref().is_some_and(|s| !s.is_remote()) || matches!(prefill, Some(Prefill::Content(_)));
+        let local = original.as_ref().is_some_and(|s| !s.is_remote())
+            || matches!(prefill, Some(Prefill::Content(_)));
         let content_text = match &prefill {
             Some(Prefill::Content(c)) => c.clone(),
             _ => String::new(),
@@ -497,12 +656,22 @@ impl SubEditor {
             Some(Prefill::Url(u)) => u.clone(),
             _ => base.url.clone(),
         };
-        let input = |cx: &mut Context<Self>, window: &mut Window, value: String, placeholder: String| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
-        };
+        let input =
+            |cx: &mut Context<Self>, window: &mut Window, value: String, placeholder: String| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder)
+                        .default_value(value)
+                })
+            };
         Self {
             name: input(cx, window, base.name.clone(), t!("editor.name_ph").into()),
-            url: input(cx, window, url_text, "https://example.com/api/v1/client/subscribe?token=…".into()),
+            url: input(
+                cx,
+                window,
+                url_text,
+                "https://example.com/api/v1/client/subscribe?token=…".into(),
+            ),
             content: cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .rows(8)
@@ -512,12 +681,24 @@ impl SubEditor {
             interval_hours: input(
                 cx,
                 window,
-                format!("{}", base.interval_min as f64 / 60.0).trim_end_matches(".0").to_string(),
+                format!("{}", base.interval_min as f64 / 60.0)
+                    .trim_end_matches(".0")
+                    .to_string(),
                 "12".into(),
             ),
-            user_agent: input(cx, window, base.user_agent.clone(), t!("editor.ua_ph", settings.sub_user_agent)),
+            user_agent: input(
+                cx,
+                window,
+                base.user_agent.clone(),
+                t!("editor.ua_ph", settings.sub_user_agent),
+            ),
             include: input(cx, window, base.include.clone(), "HK|SG|JP".into()),
-            exclude: input(cx, window, base.exclude.clone(), "expire|traffic|官网".into()),
+            exclude: input(
+                cx,
+                window,
+                base.exclude.clone(),
+                "expire|traffic|官网".into(),
+            ),
             auto_update: base.auto_update,
             update_on_start: base.update_on_start,
             update_via: base.update_via,
@@ -594,14 +775,31 @@ impl SubEditor {
     }
 }
 
-pub fn field(label: &str, hint: Option<&str>, control: impl IntoElement, cx: &App) -> impl IntoElement {
+pub fn field(
+    label: &str,
+    hint: Option<&str>,
+    control: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
     let t = cx.theme();
     v_flex()
         .min_w_0()
         .gap_1()
-        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.to_string()))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child(label.to_string()),
+        )
         .child(control)
-        .when_some(hint, |d, h| d.child(div().text_xs().text_color(t.muted_foreground).child(h.to_string())))
+        .when_some(hint, |d, h| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(t.muted_foreground)
+                    .child(h.to_string()),
+            )
+        })
 }
 
 impl Focusable for SubEditor {
@@ -646,15 +844,32 @@ impl Render for SubEditor {
             .when_some(source_toggle, |d, s| d.child(s))
             .child(field(t!("editor.name"), None, Input::new(&self.name), cx))
             .when(!local, |d| {
-                d.child(field(t!("editor.url"), Some(t!("editor.url_hint")), Input::new(&self.url), cx))
+                d.child(field(
+                    t!("editor.url"),
+                    Some(t!("editor.url_hint")),
+                    Input::new(&self.url),
+                    cx,
+                ))
             })
-            .when(local, |d| d.child(field(t!("editor.content"), None, Textarea::new(&self.content).h(dp(150.)), cx)))
+            .when(local, |d| {
+                d.child(field(
+                    t!("editor.content"),
+                    None,
+                    Textarea::new(&self.content).h(dp(150.)),
+                    cx,
+                ))
+            })
             .when(!local, |d| {
                 d.child(
                     h_flex()
                         .gap_3()
                         .items_start()
-                        .child(div().flex_1().min_w_0().child(field(t!("editor.interval"), Some(t!("editor.interval_hint")), Input::new(&self.interval_hours), cx)))
+                        .child(div().flex_1().min_w_0().child(field(
+                            t!("editor.interval"),
+                            Some(t!("editor.interval_hint")),
+                            Input::new(&self.interval_hours),
+                            cx,
+                        )))
                         .child(div().flex_1().min_w_0().child(field(
                             t!("editor.via"),
                             Some(t!("editor.via_hint")),
@@ -670,34 +885,53 @@ impl Render for SubEditor {
                 .child(setting_row(
                     t!("editor.auto_update"),
                     Some(t!("editor.auto_update_desc")),
-                    Toggle::new("auto-update").checked(self.auto_update).on_change(move |v, _, cx| {
-                        let v = *v;
-                        let _ = w2.update(cx, |s, cx| {
-                            s.auto_update = v;
-                            cx.notify();
-                        });
-                    }),
+                    Toggle::new("auto-update")
+                        .checked(self.auto_update)
+                        .on_change(move |v, _, cx| {
+                            let v = *v;
+                            let _ = w2.update(cx, |s, cx| {
+                                s.auto_update = v;
+                                cx.notify();
+                            });
+                        }),
                     cx,
                 ))
                 .child(setting_row(
                     t!("editor.update_start"),
                     Some(t!("editor.update_start_desc")),
-                    Toggle::new("update-start").checked(self.update_on_start).on_change(move |v, _, cx| {
-                        let v = *v;
-                        let _ = w3.update(cx, |s, cx| {
-                            s.update_on_start = v;
-                            cx.notify();
-                        });
-                    }),
+                    Toggle::new("update-start")
+                        .checked(self.update_on_start)
+                        .on_change(move |v, _, cx| {
+                            let v = *v;
+                            let _ = w3.update(cx, |s, cx| {
+                                s.update_on_start = v;
+                                cx.notify();
+                            });
+                        }),
                     cx,
                 ))
-                .child(field(t!("editor.ua"), Some(t!("editor.ua_hint")), Input::new(&self.user_agent), cx))
+                .child(field(
+                    t!("editor.ua"),
+                    Some(t!("editor.ua_hint")),
+                    Input::new(&self.user_agent),
+                    cx,
+                ))
             })
             .child(
                 h_flex()
                     .gap_3()
-                    .child(div().flex_1().min_w_0().child(field(t!("editor.include"), None, Input::new(&self.include), cx)))
-                    .child(div().flex_1().min_w_0().child(field(t!("editor.exclude"), None, Input::new(&self.exclude), cx))),
+                    .child(div().flex_1().min_w_0().child(field(
+                        t!("editor.include"),
+                        None,
+                        Input::new(&self.include),
+                        cx,
+                    )))
+                    .child(div().flex_1().min_w_0().child(field(
+                        t!("editor.exclude"),
+                        None,
+                        Input::new(&self.exclude),
+                        cx,
+                    ))),
             )
             .when_some(self.error.clone(), |d, e| {
                 d.child(anim::enter(
@@ -718,9 +952,17 @@ impl Render for SubEditor {
     }
 }
 
-pub fn open_editor(original: Option<Subscription>, prefill: Option<Prefill>, window: &mut Window, cx: &mut App) {
+pub fn open_editor(
+    original: Option<Subscription>,
+    prefill: Option<Prefill>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let editing = original.is_some();
-    let prefill = if let Some(sub) = original.as_ref().filter(|s| !s.is_remote() && prefill.is_none()) {
+    let prefill = if let Some(sub) = original
+        .as_ref()
+        .filter(|s| !s.is_remote() && prefill.is_none())
+    {
         match AppState::engine(cx).subscription_body(&sub.id) {
             Ok(Some(body)) => Some(Prefill::Content(body)),
             Ok(None) => None,
@@ -729,7 +971,9 @@ pub fn open_editor(original: Option<Subscription>, prefill: Option<Prefill>, win
                 return;
             }
         }
-    } else { prefill };
+    } else {
+        prefill
+    };
     let editor = cx.new(|cx| SubEditor::new(original, prefill, window, cx));
     let first = Rc::new(Cell::new(true));
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -739,22 +983,28 @@ pub fn open_editor(original: Option<Subscription>, prefill: Option<Prefill>, win
         }
         let editor_ok = editor.clone();
         dialog
-            .title(if editing { t!("editor.edit_title") } else { t!("btn.add_subscription") })
+            .title(if editing {
+                t!("editor.edit_title")
+            } else {
+                t!("btn.add_subscription")
+            })
             .w(dp(600.))
             .child(editor.clone())
             .footer(
-                DialogFooter::new()
-                    .child(super::cancel_button())
-                    .child(
-                        btn("save-sub")
-                            .primary()
-                            .label(if editing { t!("btn.save") } else { t!("btn.add") })
-                            .on_click(move |_, window, cx| {
-                                if editor_ok.update(cx, |e, cx| e.save(cx)) {
-                                    window.close_dialog(cx);
-                                }
-                            }),
-                    ),
+                DialogFooter::new().child(super::cancel_button()).child(
+                    btn("save-sub")
+                        .primary()
+                        .label(if editing {
+                            t!("btn.save")
+                        } else {
+                            t!("btn.add")
+                        })
+                        .on_click(move |_, window, cx| {
+                            if editor_ok.update(cx, |e, cx| e.save(cx)) {
+                                window.close_dialog(cx);
+                            }
+                        }),
+                ),
             )
     });
 }

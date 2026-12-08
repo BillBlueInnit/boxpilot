@@ -85,8 +85,19 @@ pub fn toggle_maximize(window: &Window) {
     if let Some(h) = hwnd(window) {
         // Async: a synchronous resize would re-enter GPUI's message handler
         // while it is still dispatching this click.
-        use windows_sys::Win32::UI::WindowsAndMessaging::{IsZoomed, SW_MAXIMIZE, SW_RESTORE, ShowWindowAsync};
-        unsafe { ShowWindowAsync(h, if IsZoomed(h) != 0 { SW_RESTORE } else { SW_MAXIMIZE }) };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            IsZoomed, SW_MAXIMIZE, SW_RESTORE, ShowWindowAsync,
+        };
+        unsafe {
+            ShowWindowAsync(
+                h,
+                if IsZoomed(h) != 0 {
+                    SW_RESTORE
+                } else {
+                    SW_MAXIMIZE
+                },
+            )
+        };
         return;
     }
     window.zoom_window();
@@ -107,7 +118,11 @@ pub enum Translucency {
 
 pub fn translucency() -> Translucency {
     if cfg!(windows) {
-        if boxpilot_core::sys::windows_build() >= 22621 { Translucency::WindowsMaterials } else { Translucency::None }
+        if boxpilot_core::sys::windows_build() >= 22621 {
+            Translucency::WindowsMaterials
+        } else {
+            Translucency::None
+        }
     } else if cfg!(target_os = "macos") {
         Translucency::Blur
     } else if compositor_blur().is_some() {
@@ -150,13 +165,21 @@ pub fn compositor_blur() -> Option<CompositorBlur> {
 pub fn set_background_blur(window: &mut Window, on: bool) {
     #[cfg(target_os = "linux")]
     {
-        use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+        use raw_window_handle::{
+            HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+        };
         if compositor_blur() != Some(CompositorBlur::Effect) {
             return;
         }
-        let display = HasDisplayHandle::display_handle(window).ok().map(|h| h.as_raw());
-        let surface = HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw());
-        let (Some(RawDisplayHandle::Wayland(display)), Some(RawWindowHandle::Wayland(surface))) = (display, surface) else {
+        let display = HasDisplayHandle::display_handle(window)
+            .ok()
+            .map(|h| h.as_raw());
+        let surface = HasWindowHandle::window_handle(window)
+            .ok()
+            .map(|h| h.as_raw());
+        let (Some(RawDisplayHandle::Wayland(display)), Some(RawWindowHandle::Wayland(surface))) =
+            (display, surface)
+        else {
             return;
         };
         // The frame's shadow margin is the client inset on each edge that is not tiled.
@@ -164,7 +187,12 @@ pub fn set_background_blur(window: &mut Window, on: bool) {
             let inset = f32::from(window.client_inset().unwrap_or_default());
             let tiling = match window.window_decorations() {
                 gpui_kit::Decorations::Client { tiling } => tiling,
-                gpui_kit::Decorations::Server => gpui_kit::Tiling { top: true, left: true, right: true, bottom: true },
+                gpui_kit::Decorations::Server => gpui_kit::Tiling {
+                    top: true,
+                    left: true,
+                    right: true,
+                    bottom: true,
+                },
             };
             let side = |tiled: bool| if tiled { 0.0 } else { inset };
             let size = window.viewport_size();
@@ -195,7 +223,9 @@ mod blur {
     use wayland_client::protocol::wl_region::WlRegion;
     use wayland_client::protocol::wl_registry::{self, WlRegistry};
     use wayland_client::protocol::wl_surface::WlSurface;
-    use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+    use wayland_client::{
+        Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
+    };
     use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::{
         self as manager, ExtBackgroundEffectManagerV1,
     };
@@ -213,8 +243,20 @@ mod blur {
     }
 
     impl Dispatch<WlRegistry, ()> for Globals {
-        fn event(g: &mut Self, _: &WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-            if let wl_registry::Event::Global { name, interface, version } = event {
+        fn event(
+            g: &mut Self,
+            _: &WlRegistry,
+            event: wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } = event
+            {
                 match interface.as_str() {
                     "org_kde_kwin_blur_manager" => g.kde = true,
                     "ext_background_effect_manager_v1" => g.effect = Some(name),
@@ -234,7 +276,10 @@ mod blur {
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
-            if let manager::Event::Capabilities { flags: WEnum::Value(flags) } = event {
+            if let manager::Event::Capabilities {
+                flags: WEnum::Value(flags),
+            } = event
+            {
                 g.can_blur = flags.contains(manager::Capability::Blur);
             }
         }
@@ -246,13 +291,22 @@ mod blur {
 
     /// Lists the globals and binds the effect manager, whose capabilities
     /// arrive on the second roundtrip.
-    fn probe(conn: &Connection) -> Option<(EventQueue<Globals>, Globals, WlRegistry, Option<ExtBackgroundEffectManagerV1>)> {
+    fn probe(
+        conn: &Connection,
+    ) -> Option<(
+        EventQueue<Globals>,
+        Globals,
+        WlRegistry,
+        Option<ExtBackgroundEffectManagerV1>,
+    )> {
         let mut queue = conn.new_event_queue();
         let qh = queue.handle();
         let registry = conn.display().get_registry(&qh, ());
         let mut globals = Globals::default();
         queue.roundtrip(&mut globals).ok()?;
-        let manager = globals.effect.map(|name| registry.bind::<ExtBackgroundEffectManagerV1, _, _>(name, 1, &qh, ()));
+        let manager = globals
+            .effect
+            .map(|name| registry.bind::<ExtBackgroundEffectManagerV1, _, _>(name, 1, &qh, ()));
         if manager.is_some() {
             queue.roundtrip(&mut globals).ok()?;
         }
@@ -299,12 +353,24 @@ mod blur {
         EFFECTS.with_borrow_mut(|slot| {
             if slot.is_none() {
                 // SAFETY: GPUI's display outlives every window, and so this.
-                let conn = Connection::from_backend(unsafe { Backend::from_foreign_display(display.cast()) });
-                let (queue, globals, registry, manager) = probe(&conn).context("wayland roundtrip failed")?;
-                let manager = manager.filter(|_| globals.can_blur).context("the compositor does not blur")?;
+                let conn = Connection::from_backend(unsafe {
+                    Backend::from_foreign_display(display.cast())
+                });
+                let (queue, globals, registry, manager) =
+                    probe(&conn).context("wayland roundtrip failed")?;
+                let manager = manager
+                    .filter(|_| globals.can_blur)
+                    .context("the compositor does not blur")?;
                 let (name, version) = globals.compositor.context("no wl_compositor")?;
-                let compositor = registry.bind::<WlCompositor, _, _>(name, version.min(4), &queue.handle(), ());
-                *slot = Some(Effects { conn, queue, compositor, manager, windows: HashMap::new() });
+                let compositor =
+                    registry.bind::<WlCompositor, _, _>(name, version.min(4), &queue.handle(), ());
+                *slot = Some(Effects {
+                    conn,
+                    queue,
+                    compositor,
+                    manager,
+                    windows: HashMap::new(),
+                });
             }
             let fx = slot.as_mut().unwrap();
             let qh = fx.queue.handle();
@@ -354,7 +420,9 @@ pub fn mica_supported() -> bool {
 pub fn set_frame_theme(window: &Window, dark: bool, follow_system: bool) {
     #[cfg(windows)]
     if let Some(h) = hwnd(window) {
-        use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+        use windows_sys::Win32::Graphics::Dwm::{
+            DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+        };
         let value = dark as u32;
         unsafe {
             DwmSetWindowAttribute(
@@ -415,8 +483,12 @@ fn set_ns_appearance(window: &Window, dark: Option<bool>) {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+        return;
+    };
     let view = h.ns_view.as_ptr() as *mut AnyObject;
     unsafe {
         let ns_window: *mut AnyObject = msg_send![view, window];
@@ -426,8 +498,13 @@ fn set_ns_appearance(window: &Window, dark: Option<bool>) {
         let appearance: *mut AnyObject = match dark {
             None => std::ptr::null_mut(),
             Some(dark) => {
-                let name: &std::ffi::CStr = if dark { c"NSAppearanceNameDarkAqua" } else { c"NSAppearanceNameAqua" };
-                let name: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+                let name: &std::ffi::CStr = if dark {
+                    c"NSAppearanceNameDarkAqua"
+                } else {
+                    c"NSAppearanceNameAqua"
+                };
+                let name: *mut AnyObject =
+                    msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
                 msg_send![class!(NSAppearance), appearanceNamed: name]
             }
         };
@@ -452,7 +529,12 @@ pub fn set_mica_frame(window: &Window, on: bool) {
         use windows_sys::Win32::UI::Controls::MARGINS;
         // Taller than any window, so it reaches the top edge from below.
         let bottom = if on { 1 << 20 } else { 0 };
-        let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: bottom };
+        let margins = MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 0,
+            cyBottomHeight: bottom,
+        };
         unsafe { DwmExtendFrameIntoClientArea(h, &margins) };
     }
     let _ = (window, on);
@@ -533,13 +615,21 @@ pub fn keep_backdrop_live(window: &Window, on: bool) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             PostMessageW, SIZE_MAXIMIZED, SIZE_RESTORED, WM_NCACTIVATE, WM_SHOWWINDOW, WM_SIZE,
         };
-        unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        unsafe extern "system" fn subclass(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+            _id: usize,
+            _data: usize,
+        ) -> LRESULT {
             if KEEP_BACKDROP.load(std::sync::atomic::Ordering::Relaxed) {
                 if msg == WM_NCACTIVATE {
                     return unsafe { DefSubclassProc(hwnd, msg, 1, lparam) };
                 }
                 if (msg == WM_SHOWWINDOW && wparam != 0)
-                    || (msg == WM_SIZE && (wparam == SIZE_RESTORED as usize || wparam == SIZE_MAXIMIZED as usize))
+                    || (msg == WM_SIZE
+                        && (wparam == SIZE_RESTORED as usize || wparam == SIZE_MAXIMIZED as usize))
                 {
                     let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
                     unsafe { PostMessageW(hwnd, WM_NCACTIVATE, 1, 0) };
@@ -581,10 +671,17 @@ pub fn single_instance() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
-        use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
+        use windows_sys::Win32::System::Threading::{
+            CreateEventW, INFINITE, SetEvent, WaitForSingleObject,
+        };
         // BOXPILOT_INSTANCE gives a development copy its own lock.
-        let suffix = std::env::var("BOXPILOT_INSTANCE").map(|s| format!(".{s}")).unwrap_or_default();
-        let name: Vec<u16> = format!("Local\\BoxPilot.SingleInstance.Show{suffix}").encode_utf16().chain(Some(0)).collect();
+        let suffix = std::env::var("BOXPILOT_INSTANCE")
+            .map(|s| format!(".{s}"))
+            .unwrap_or_default();
+        let name: Vec<u16> = format!("Local\\BoxPilot.SingleInstance.Show{suffix}")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         // After an elevated restart the previous instance may still be exiting.
         let restarted = std::env::args().any(|a| a == "--restarted");
         let mut attempts = if restarted { 50 } else { 1 };
@@ -622,14 +719,20 @@ pub fn single_instance() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         // BOXPILOT_INSTANCE gives a development copy its own lock.
-        let suffix = std::env::var("BOXPILOT_INSTANCE").map(|s| format!(".{s}")).unwrap_or_default();
-        let path = dir.join(format!("boxpilot-{}{suffix}.sock", unsafe { libc::getuid() }));
+        let suffix = std::env::var("BOXPILOT_INSTANCE")
+            .map(|s| format!(".{s}"))
+            .unwrap_or_default();
+        let path = dir.join(format!("boxpilot-{}{suffix}.sock", unsafe {
+            libc::getuid()
+        }));
         // A live instance answers on the socket: ask it to show itself. After
         // a restart the previous instance may still be shutting down.
         let restarted = std::env::args().any(|a| a == "--restarted");
         for attempt in 0..if restarted { 50 } else { 1 } {
             match UnixStream::connect(&path) {
-                Ok(_) if restarted && attempt < 49 => std::thread::sleep(std::time::Duration::from_millis(100)),
+                Ok(_) if restarted && attempt < 49 => {
+                    std::thread::sleep(std::time::Duration::from_millis(100))
+                }
                 Ok(mut stream) => {
                     let _ = stream.write_all(b"show");
                     return None;
@@ -658,20 +761,31 @@ pub fn single_instance() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
 /// window in the middle of an event and the app aborts; on its own thread
 /// nothing reaches the UI. Windows gets the single-threaded COM apartment
 /// the shell expects there.
-pub fn shell_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> tokio::sync::oneshot::Receiver<T> {
+pub fn shell_thread<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> tokio::sync::oneshot::Receiver<T> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let spawned = std::thread::Builder::new().name("shell".into()).spawn(move || {
-        #[cfg(windows)]
-        let com = {
-            use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
-            unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) >= 0 }
-        };
-        let _ = tx.send(f());
-        #[cfg(windows)]
-        if com {
-            unsafe { windows_sys::Win32::System::Com::CoUninitialize() };
-        }
-    });
+    let spawned = std::thread::Builder::new()
+        .name("shell".into())
+        .spawn(move || {
+            #[cfg(windows)]
+            let com = {
+                use windows_sys::Win32::System::Com::{
+                    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+                };
+                unsafe {
+                    CoInitializeEx(
+                        std::ptr::null(),
+                        (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+                    ) >= 0
+                }
+            };
+            let _ = tx.send(f());
+            #[cfg(windows)]
+            if com {
+                unsafe { windows_sys::Win32::System::Com::CoUninitialize() };
+            }
+        });
     if let Err(e) = spawned {
         log::error!("shell thread: {e}");
     }
@@ -687,7 +801,9 @@ pub fn open_in_text_editor(path: &std::path::Path) {
 fn open_editor_blocking(path: &std::path::Path) {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::Shell::{SEE_MASK_CLASSNAME, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+        use windows_sys::Win32::UI::Shell::{
+            SEE_MASK_CLASSNAME, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+        };
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
         let (verb, file, class) = (wide("open"), wide(&path.to_string_lossy()), wide(".txt"));
@@ -706,7 +822,11 @@ fn open_editor_blocking(path: &std::path::Path) {
         }
     }
     #[cfg(target_os = "macos")]
-    if let Err(e) = std::process::Command::new("open").arg("-t").arg(path).status() {
+    if let Err(e) = std::process::Command::new("open")
+        .arg("-t")
+        .arg(path)
+        .status()
+    {
         log::warn!("open -t: {e}");
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -716,10 +836,19 @@ fn open_editor_blocking(path: &std::path::Path) {
             .args(["query", "default", "text/plain"])
             .output()
             .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(".desktop").to_string())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .trim_end_matches(".desktop")
+                    .to_string()
+            })
             .filter(|h| !h.is_empty());
         let launched = handler.is_some_and(|h| {
-            std::process::Command::new("gtk-launch").arg(h).arg(path).status().is_ok_and(|s| s.success())
+            std::process::Command::new("gtk-launch")
+                .arg(h)
+                .arg(path)
+                .status()
+                .is_ok_and(|s| s.success())
         });
         if !launched {
             let _ = std::process::Command::new("xdg-open").arg(path).spawn();

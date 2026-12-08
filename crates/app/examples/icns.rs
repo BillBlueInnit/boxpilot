@@ -12,7 +12,9 @@ mod png;
 use png::{padded, png};
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| "BoxPilot.icns".into());
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "BoxPilot.icns".into());
     let entries: [(&[u8; 4], u32); 10] = [
         (b"icp4", 16),
         (b"icp5", 32),

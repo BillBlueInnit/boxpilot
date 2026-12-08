@@ -5,14 +5,19 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use super::widgets::btn;
 use boxpilot_core::model::Settings;
 use gpui_kit::component::button::ButtonVariants as _;
-use super::widgets::btn;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClipboardItem, Context, Entity, FocusHandle, Focusable, SharedString, Subscription, WeakEntity, Window, div};
+use gpui_kit::{
+    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, SharedString, Subscription,
+    WeakEntity, Window, div,
+};
 
 use super::anim;
 use super::layout::dp;
@@ -57,9 +62,14 @@ impl SudoPrompt {
                     }
                     Err(e) => {
                         let wrong = e.to_string() == boxpilot_core::sys::WRONG_PASSWORD;
-                        this.error = Some(if wrong { t!("admin.wrong_password").into() } else { format!("{e:#}").into() });
+                        this.error = Some(if wrong {
+                            t!("admin.wrong_password").into()
+                        } else {
+                            format!("{e:#}").into()
+                        });
                         if wrong {
-                            this.password.update(cx, |p, cx| p.set_value("", window, cx));
+                            this.password
+                                .update(cx, |p, cx| p.set_value("", window, cx));
                         }
                         cx.notify();
                     }
@@ -83,8 +93,18 @@ impl Render for SudoPrompt {
         v_flex()
             .gap_3()
             .track_focus(&self.focus)
-            .child(div().text_sm().text_color(t.muted_foreground).child(t!("admin.body_password")))
-            .child(field(t!("admin.password"), None, Input::new(&self.password).mask_toggle().disabled(self.busy), cx))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(t.muted_foreground)
+                    .child(t!("admin.body_password")),
+            )
+            .child(field(
+                t!("admin.password"),
+                None,
+                Input::new(&self.password).mask_toggle().disabled(self.busy),
+                cx,
+            ))
             .when_some(self.error.clone(), |d, e| {
                 d.child(anim::enter(
                     h_flex()
@@ -103,7 +123,12 @@ impl Render for SudoPrompt {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(div().text_xs().text_color(t.muted_foreground).child(t!("admin.terminal")))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.muted_foreground)
+                            .child(t!("admin.terminal")),
+                    )
                     .child(
                         h_flex()
                             .gap_2()
@@ -126,7 +151,9 @@ impl Render for SudoPrompt {
                                     .icon(IconName::Copy)
                                     .tooltip(t!("btn.copy_command"))
                                     .on_click(move |_, window, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(hint.clone()));
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            hint.clone(),
+                                        ));
                                         super::toast::success(t!("btn.copy_command"), window, cx);
                                     }),
                             ),
@@ -138,17 +165,35 @@ impl Render for SudoPrompt {
 /// Opens the password dialog; `apply` runs once the grant succeeds.
 pub fn open(apply: Option<fn(&mut Settings)>, cx: &mut App) {
     super::show_main_window(cx);
-    let Some(handle) = AppState::global(cx).read(cx).window else { return };
+    let Some(handle) = AppState::global(cx).read(cx).window else {
+        return;
+    };
     let hint = AppState::engine(cx).tun_privilege_hint();
     let _ = handle.update(cx, move |_, window, cx| {
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t!("admin.password")));
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(t!("admin.password"))
+        });
         let form = cx.new(|cx| {
-            let _enter = cx.subscribe_in(&password, window, |this: &mut SudoPrompt, _, e: &InputEvent, window, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    this.submit(window, cx);
-                }
-            });
-            SudoPrompt { password, error: None, busy: false, hint, apply, focus: cx.focus_handle(), _enter }
+            let _enter = cx.subscribe_in(
+                &password,
+                window,
+                |this: &mut SudoPrompt, _, e: &InputEvent, window, cx| {
+                    if matches!(e, InputEvent::PressEnter { .. }) {
+                        this.submit(window, cx);
+                    }
+                },
+            );
+            SudoPrompt {
+                password,
+                error: None,
+                busy: false,
+                hint,
+                apply,
+                focus: cx.focus_handle(),
+                _enter,
+            }
         });
         let first = Rc::new(Cell::new(true));
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -168,7 +213,9 @@ pub fn open(apply: Option<fn(&mut Settings)>, cx: &mut App) {
                             .primary()
                             .label(t!("btn.grant"))
                             .loading(busy)
-                            .on_click(move |_, window, cx| form_ok.update(cx, |f, cx| f.submit(window, cx))),
+                            .on_click(move |_, window, cx| {
+                                form_ok.update(cx, |f, cx| f.submit(window, cx))
+                            }),
                     ),
                 )
         });

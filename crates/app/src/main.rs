@@ -49,14 +49,19 @@ fn main() {
     logger::init(&engine.paths().root);
     log::info!("BoxPilot {} starting", env!("CARGO_PKG_VERSION"));
     if let Some((maker, packages)) = gpu::missing_display_driver() {
-        log::warn!("the {maker} GPU drives the display but has no Vulkan driver, so another GPU renders and every frame is copied across; install {packages}");
+        log::warn!(
+            "the {maker} GPU drives the display but has no Vulkan driver, so another GPU renders and every frame is copied across; install {packages}"
+        );
     }
 
     let settings = engine.settings();
     // Windows only: elsewhere "administrator" means a privileged core binary.
     if cfg!(windows) && settings.run_as_admin && !boxpilot_core::sys::is_elevated() {
         // Hand over to an elevated instance; it waits for this one to exit.
-        let mut args: Vec<String> = std::env::args().skip(1).filter(|a| a != "--restarted").collect();
+        let mut args: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|a| a != "--restarted")
+            .collect();
         args.push("--restarted".into());
         match boxpilot_core::sys::relaunch_elevated(&args.join(" ")) {
             Ok(()) => return,
@@ -72,73 +77,78 @@ fn main() {
     // macOS: clicking the Dock icon brings the window back.
     app.on_reopen(ui::show_main_window);
     app.run(move |cx: &mut App| {
-            gpui_kit::init(cx);
-            ui::init(cx);
-            ui::layout::refresh_system_scale();
+        gpui_kit::init(cx);
+        ui::init(cx);
+        ui::layout::refresh_system_scale();
 
-            let state = cx.new(|_| AppState::new(engine.clone(), settings.language));
-            AppState::install(state.clone(), cx);
+        let state = cx.new(|_| AppState::new(engine.clone(), settings.language));
+        AppState::install(state.clone(), cx);
 
-            let (tray_tx, mut tray_rx) = tokio::sync::mpsc::unbounded_channel();
-            match TrayHandle::new(move |a| {
-                let _ = tray_tx.send(a);
-            }) {
-                Ok(tray) => state.update(cx, |s, _| {
-                    s.tray = Some(tray);
-                    s.sync_tray();
-                }),
-                Err(e) => log::error!("tray unavailable: {e:#}"),
-            }
+        let (tray_tx, mut tray_rx) = tokio::sync::mpsc::unbounded_channel();
+        match TrayHandle::new(move |a| {
+            let _ = tray_tx.send(a);
+        }) {
+            Ok(tray) => state.update(cx, |s, _| {
+                s.tray = Some(tray);
+                s.sync_tray();
+            }),
+            Err(e) => log::error!("tray unavailable: {e:#}"),
+        }
 
-            // Engine events -> UI, coalesced to keep rendering cheap under log floods.
-            let pump_state = state.clone();
-            cx.spawn(async move |cx: &mut AsyncApp| {
-                while let Some(first) = events.recv().await {
-                    let mut batch = vec![first];
-                    while let Ok(e) = events.try_recv() {
-                        batch.push(e);
-                    }
-                    pump_state.update(cx, |s, cx| s.handle_events(batch, cx));
-                    cx.background_executor().timer(Duration::from_millis(60)).await;
+        // Engine events -> UI, coalesced to keep rendering cheap under log floods.
+        let pump_state = state.clone();
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            while let Some(first) = events.recv().await {
+                let mut batch = vec![first];
+                while let Ok(e) = events.try_recv() {
+                    batch.push(e);
                 }
+                pump_state.update(cx, |s, cx| s.handle_events(batch, cx));
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            while let Some(action) = tray_rx.recv().await {
+                cx.update(|cx| handle_tray_action(action, cx));
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            while show_requests.recv().await.is_some() {
+                cx.update(ui::show_main_window);
+            }
+        })
+        .detach();
+
+        let start_hidden = autostart && settings.start_minimized;
+        if !(start_hidden && ui::lightweight(&settings)) {
+            ui::open_main_window(cx, !start_hidden);
+        }
+        engine.startup();
+        if smoke_test {
+            if std::env::var("BOXPILOT_SMOKE_PAGE").ok().as_deref() == Some("rules") {
+                state.update(cx, |s, cx| s.set_page(crate::state::Page::Rules, cx));
+            }
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                cx.update(|cx| {
+                    let ok = AppState::global(cx).read(cx).window.is_some();
+                    println!(
+                        "ui smoke test: window {}",
+                        if ok { "open" } else { "missing" }
+                    );
+                    AppState::engine(cx).shutdown_blocking();
+                    std::process::exit(if ok { 0 } else { 1 });
+                });
             })
             .detach();
-
-            cx.spawn(async move |cx: &mut AsyncApp| {
-                while let Some(action) = tray_rx.recv().await {
-                    cx.update(|cx| handle_tray_action(action, cx));
-                }
-            })
-            .detach();
-
-            cx.spawn(async move |cx: &mut AsyncApp| {
-                while show_requests.recv().await.is_some() {
-                    cx.update(ui::show_main_window);
-                }
-            })
-            .detach();
-
-            let start_hidden = autostart && settings.start_minimized;
-            if !(start_hidden && ui::lightweight(&settings)) {
-                ui::open_main_window(cx, !start_hidden);
-            }
-            engine.startup();
-            if smoke_test {
-                if std::env::var("BOXPILOT_SMOKE_PAGE").ok().as_deref() == Some("rules") {
-                    state.update(cx, |s, cx| s.set_page(crate::state::Page::Rules, cx));
-                }
-                cx.spawn(async move |cx: &mut AsyncApp| {
-                    cx.background_executor().timer(Duration::from_secs(4)).await;
-                    cx.update(|cx| {
-                        let ok = AppState::global(cx).read(cx).window.is_some();
-                        println!("ui smoke test: window {}", if ok { "open" } else { "missing" });
-                        AppState::engine(cx).shutdown_blocking();
-                        std::process::exit(if ok { 0 } else { 1 });
-                    });
-                })
-                .detach();
-            }
-        });
+        }
+    });
     drop(runtime);
 }
 
@@ -154,7 +164,9 @@ fn handle_tray_action(action: TrayAction, cx: &mut App) {
             }
         }
         TrayAction::Mode(mode) => engine.set_mode(mode),
-        TrayAction::ToggleSystemProxy => engine.update_settings(|s| s.system_proxy = !s.system_proxy),
+        TrayAction::ToggleSystemProxy => {
+            engine.update_settings(|s| s.system_proxy = !s.system_proxy)
+        }
         TrayAction::ToggleTun => ui::toggle_tun(!engine.settings().tun_enabled, cx),
         TrayAction::UpdateSubscriptions => engine.update_all(),
         TrayAction::Quit => ui::quit(cx),

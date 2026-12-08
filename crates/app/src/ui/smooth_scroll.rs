@@ -13,13 +13,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui_kit::{
-    AnyElement, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollHandle, ScrollWheelEvent, SpringConfig,
-    SpringState, Window, point, px,
-};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis, ScrollbarHandle};
 use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    Point, ScrollHandle, ScrollWheelEvent, SpringConfig, SpringState, Window, point, px,
+};
 use gpui_kit::{Div, div};
 
 /// Width of the scrollbar strip at the right edge: presses there drag the thumb.
@@ -37,7 +37,11 @@ pub struct SmoothScroll {
 }
 
 /// Wraps `child`, a scroll container tracking `handle`, with spring smoothing.
-pub fn smooth_scroll(id: impl Into<ElementId>, handle: &ScrollHandle, child: impl IntoElement) -> SmoothScroll {
+pub fn smooth_scroll(
+    id: impl Into<ElementId>,
+    handle: &ScrollHandle,
+    child: impl IntoElement,
+) -> SmoothScroll {
     SmoothScroll {
         id: id.into(),
         handle: handle.clone(),
@@ -78,9 +82,13 @@ fn step(axis: &mut Axis, jump: f32, min: f32, dt: f32) -> bool {
         axis.target = axis.target.clamp(min, 0.0);
     }
     axis.spring = SCROLL_SPRING.step(axis.spring, axis.target, dt);
-    let settled = (axis.spring.position - axis.target).abs() < EPSILON && axis.spring.velocity.abs() < 5.0;
+    let settled =
+        (axis.spring.position - axis.target).abs() < EPSILON && axis.spring.velocity.abs() < 5.0;
     if settled {
-        axis.spring = SpringState { position: axis.target, velocity: 0.0 };
+        axis.spring = SpringState {
+            position: axis.target,
+            velocity: 0.0,
+        };
     }
     settled
 }
@@ -119,37 +127,59 @@ impl Element for SmoothScroll {
     ) -> Self::PrepaintState {
         let handle = self.handle.clone();
         let reduce_motion = cx.reduce_motion();
-        let (flags, scrolled) = window.with_element_state(id.unwrap(), |state: Option<State>, window| {
-            let now = Instant::now();
-            let actual = handle.offset();
-            let max = handle.max_offset();
-            let mut state = state.unwrap_or_else(|| State {
-                x: Axis { spring: SpringState { position: actual.x.as_f32(), velocity: 0.0 }, target: actual.x.as_f32() },
-                y: Axis { spring: SpringState { position: actual.y.as_f32(), velocity: 0.0 }, target: actual.y.as_f32() },
-                written: actual,
-                updated: now,
-                precise: Rc::default(),
-                dragging: Rc::default(),
+        let (flags, scrolled) =
+            window.with_element_state(id.unwrap(), |state: Option<State>, window| {
+                let now = Instant::now();
+                let actual = handle.offset();
+                let max = handle.max_offset();
+                let mut state = state.unwrap_or_else(|| State {
+                    x: Axis {
+                        spring: SpringState {
+                            position: actual.x.as_f32(),
+                            velocity: 0.0,
+                        },
+                        target: actual.x.as_f32(),
+                    },
+                    y: Axis {
+                        spring: SpringState {
+                            position: actual.y.as_f32(),
+                            velocity: 0.0,
+                        },
+                        target: actual.y.as_f32(),
+                    },
+                    written: actual,
+                    updated: now,
+                    precise: Rc::default(),
+                    dragging: Rc::default(),
+                });
+                let jump = actual - state.written;
+                let scrolled = jump != Point::default();
+                let dt = now
+                    .duration_since(state.updated)
+                    .as_secs_f32()
+                    .min(1.0 / 20.0);
+                let settled_x = step(&mut state.x, jump.x.as_f32(), -max.x.as_f32(), dt);
+                let settled_y = step(&mut state.y, jump.y.as_f32(), -max.y.as_f32(), dt);
+                let direct = state.precise.get() || state.dragging.get();
+                if reduce_motion || (direct && scrolled) {
+                    state.x.spring = SpringState {
+                        position: state.x.target,
+                        velocity: 0.0,
+                    };
+                    state.y.spring = SpringState {
+                        position: state.y.target,
+                        velocity: 0.0,
+                    };
+                } else if !(settled_x && settled_y) {
+                    window.request_animation_frame();
+                }
+                let visual = point(px(state.x.spring.position), px(state.y.spring.position));
+                handle.set_offset(visual);
+                state.written = visual;
+                state.updated = now;
+                let flags = (state.precise.clone(), state.dragging.clone());
+                ((flags, scrolled), state)
             });
-            let jump = actual - state.written;
-            let scrolled = jump != Point::default();
-            let dt = now.duration_since(state.updated).as_secs_f32().min(1.0 / 20.0);
-            let settled_x = step(&mut state.x, jump.x.as_f32(), -max.x.as_f32(), dt);
-            let settled_y = step(&mut state.y, jump.y.as_f32(), -max.y.as_f32(), dt);
-            let direct = state.precise.get() || state.dragging.get();
-            if reduce_motion || (direct && scrolled) {
-                state.x.spring = SpringState { position: state.x.target, velocity: 0.0 };
-                state.y.spring = SpringState { position: state.y.target, velocity: 0.0 };
-            } else if !(settled_x && settled_y) {
-                window.request_animation_frame();
-            }
-            let visual = point(px(state.x.spring.position), px(state.y.spring.position));
-            handle.set_offset(visual);
-            state.written = visual;
-            state.updated = now;
-            let flags = (state.precise.clone(), state.dragging.clone());
-            ((flags, scrolled), state)
-        });
         // Dismiss any open dropdown/popover as soon as its underlying scroll
         // container moves so menus never float orphaned away from their trigger.
         if scrolled && gpui_kit::base::GlobalState::is_in_deferred_context(cx) {
@@ -206,10 +236,12 @@ pub fn with_scrollbar<H: ScrollbarHandle + Clone + 'static>(
     scroller: impl IntoElement,
 ) -> Div {
     div().relative().flex().flex_col().child(scroller).child(
-        div()
-            .absolute()
-            .inset_0()
-            .child(Scrollbar::new(handle).id(id).axis(ScrollbarAxis::Vertical).viewport_from_layout()),
+        div().absolute().inset_0().child(
+            Scrollbar::new(handle)
+                .id(id)
+                .axis(ScrollbarAxis::Vertical)
+                .viewport_from_layout(),
+        ),
     )
 }
 
@@ -218,10 +250,17 @@ mod tests {
     use super::*;
 
     fn simulate(jumps: &[(usize, f32)], frames: usize) -> Vec<f32> {
-        let mut axis = Axis { spring: SpringState::default(), target: 0.0 };
+        let mut axis = Axis {
+            spring: SpringState::default(),
+            target: 0.0,
+        };
         (0..frames)
             .map(|f| {
-                let jump = jumps.iter().filter(|(at, _)| *at == f).map(|(_, d)| d).sum();
+                let jump = jumps
+                    .iter()
+                    .filter(|(at, _)| *at == f)
+                    .map(|(_, d)| d)
+                    .sum();
                 step(&mut axis, jump, -10_000.0, 1.0 / 60.0);
                 axis.spring.position
             })
@@ -232,10 +271,17 @@ mod tests {
     fn notches_accumulate_without_overshoot() {
         // Two wheel notches 2 frames apart: travel the full 240 px.
         let path = simulate(&[(0, -120.0), (2, -120.0)], 40);
-        assert!(path.windows(2).all(|w| w[1] <= w[0] + 1e-3), "monotonic: {path:?}");
+        assert!(
+            path.windows(2).all(|w| w[1] <= w[0] + 1e-3),
+            "monotonic: {path:?}"
+        );
         assert!(path.iter().all(|p| *p >= -240.0 - 0.01), "no overshoot");
         // Visibly animated: the first frame covers only part of the distance...
-        assert!(path[0] > -120.0 && path[0] < -5.0, "first frame {}", path[0]);
+        assert!(
+            path[0] > -120.0 && path[0] < -5.0,
+            "first frame {}",
+            path[0]
+        );
         // ...is nearly there after a quarter second and settled by half a second.
         assert!((path[15] + 240.0).abs() < 10.0, "at 250 ms: {}", path[15]);
         assert_eq!(path[30], -240.0);
@@ -243,7 +289,10 @@ mod tests {
 
     #[test]
     fn clamps_to_content_bounds() {
-        let mut axis = Axis { spring: SpringState::default(), target: 0.0 };
+        let mut axis = Axis {
+            spring: SpringState::default(),
+            target: 0.0,
+        };
         for _ in 0..30 {
             step(&mut axis, 50.0, -300.0, 1.0 / 60.0);
         }

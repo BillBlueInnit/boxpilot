@@ -41,9 +41,19 @@ pub fn color(a: Accent, dark: bool) -> Hsla {
 /// Black or white text, whichever reads better on `c`.
 pub fn text_on(c: Hsla) -> Hsla {
     let c = c.to_rgb();
-    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let lin = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
     let luminance = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
-    if luminance > 0.4 { gpui_kit::hsla(0., 0., 0., 0.9) } else { gpui_kit::white() }
+    if luminance > 0.4 {
+        gpui_kit::hsla(0., 0., 0., 0.9)
+    } else {
+        gpui_kit::white()
+    }
 }
 
 /// Writes the palette and the theme colour into the global theme, on both the
@@ -88,22 +98,46 @@ pub fn apply(settings: &Settings, cx: &mut App) {
     let (white, black) = (gpui_kit::white(), gpui_kit::black());
     let base: Hsla = rgb(if dark { 0x202020 } else { 0xF3F3F3 }).into();
     let text: Hsla = if dark { white } else { rgb(0x141414).into() };
-    let text_secondary = if dark { white.opacity(0.76) } else { black.opacity(0.66) };
-    let divider = if dark { white.opacity(0.084) } else { black.opacity(0.08) };
-    let control_stroke = if dark { white.opacity(0.09) } else { black.opacity(0.11) };
+    let text_secondary = if dark {
+        white.opacity(0.76)
+    } else {
+        black.opacity(0.66)
+    };
+    let divider = if dark {
+        white.opacity(0.084)
+    } else {
+        black.opacity(0.08)
+    };
+    let control_stroke = if dark {
+        white.opacity(0.09)
+    } else {
+        black.opacity(0.11)
+    };
     // Light fills are solid: translucent whites stacked on a translucent card
     // composite grey in GPUI. Dark ones are faint lifts, where that is unseen.
     let (fill, hover, pressed): (Hsla, Hsla, Hsla) = if dark {
-        (white.opacity(0.068), white.opacity(0.095), white.opacity(0.04))
+        (
+            white.opacity(0.068),
+            white.opacity(0.095),
+            white.opacity(0.04),
+        )
     } else {
-        (rgb(0xFFFFFF).into(), rgb(0xF6F7F9).into(), rgb(0xEDEFF2).into())
+        (
+            rgb(0xFFFFFF).into(),
+            rgb(0xF6F7F9).into(),
+            rgb(0xEDEFF2).into(),
+        )
     };
     // Keep controls crisp without muddy shadow smudges or outer 3px glow halos
     // under thin rounded borders (focused inputs/buttons still get a crisp
     // accent border via `theme.ring`).
     theme.shadow = false;
     theme.focus_ring = false;
-    let subtle = if dark { white.opacity(0.068) } else { black.opacity(0.05) };
+    let subtle = if dark {
+        white.opacity(0.068)
+    } else {
+        black.opacity(0.05)
+    };
     // Keep dropdown menus and popovers 100% opaque across both translucent and
     // solid window modes so GPUI's DirectX premultiplied blend never bleeds
     // shadows or rings through/around floating surfaces.

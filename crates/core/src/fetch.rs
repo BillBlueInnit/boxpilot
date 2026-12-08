@@ -83,7 +83,11 @@ pub async fn fetch_subscription(
 }
 
 async fn fetch_once(client: &reqwest::Client, url: &str) -> Result<Fetched> {
-    let resp = client.get(url).send().await.map_err(reqwest::Error::without_url)?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)?;
     let status = resp.status();
     if !status.is_success() {
         bail!("HTTP {}", status.as_u16());
@@ -100,7 +104,9 @@ async fn fetch_once(client: &reqwest::Client, url: &str) -> Result<Fetched> {
         info: header(&headers, "subscription-userinfo").and_then(|v| parse_userinfo(&v)),
         title: header(&headers, "profile-title")
             .map(|t| decode_title(&t))
-            .or_else(|| header(&headers, "content-disposition").and_then(|v| disposition_filename(&v))),
+            .or_else(|| {
+                header(&headers, "content-disposition").and_then(|v| disposition_filename(&v))
+            }),
         update_interval_hours: header(&headers, "profile-update-interval")
             .and_then(|v| v.trim().parse().ok()),
         web_page: header(&headers, "profile-web-page-url"),
@@ -113,7 +119,11 @@ pub(crate) async fn bounded_body(mut response: reqwest::Response, limit: usize) 
         bail!("response exceeds {limit} bytes");
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(reqwest::Error::without_url)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(reqwest::Error::without_url)?
+    {
         if chunk.len() > limit - bytes.len() {
             bail!("response exceeds {limit} bytes");
         }
@@ -133,7 +143,9 @@ pub fn parse_userinfo(v: &str) -> Option<SubInfo> {
     let mut info = SubInfo::default();
     let mut any = false;
     for part in v.split(';') {
-        let Some((k, val)) = part.split_once('=') else { continue };
+        let Some((k, val)) = part.split_once('=') else {
+            continue;
+        };
         let num = val.trim().parse::<f64>().unwrap_or(0.0);
         match k.trim().to_ascii_lowercase().as_str() {
             "upload" => info.upload = num as u64,
@@ -188,13 +200,23 @@ mod tests {
     #[tokio::test]
     async fn request_errors_do_not_contain_subscription_credentials() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/private-path?token=test-secret", listener.local_addr().unwrap());
+        let url = format!(
+            "http://{}/private-path?token=test-secret",
+            listener.local_addr().unwrap()
+        );
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             drop(stream);
         });
-        let error = fetch_subscription(&url, "BoxPilot", Duration::from_secs(5), &[Route::Direct], 1)
-            .await.unwrap_err();
+        let error = fetch_subscription(
+            &url,
+            "BoxPilot",
+            Duration::from_secs(5),
+            &[Route::Direct],
+            1,
+        )
+        .await
+        .unwrap_err();
         server.await.unwrap();
         let message = format!("{error:#}");
         assert!(!message.contains("private-path"));
@@ -203,7 +225,8 @@ mod tests {
 
     #[test]
     fn userinfo() {
-        let i = parse_userinfo("upload=1024; download=2048; total=10737418240; expire=1767225600").unwrap();
+        let i = parse_userinfo("upload=1024; download=2048; total=10737418240; expire=1767225600")
+            .unwrap();
         assert_eq!(i.used(), 3072);
         assert_eq!(i.expire, 1767225600);
         assert!(parse_userinfo("garbage").is_none());
@@ -215,6 +238,9 @@ mod tests {
             disposition_filename("attachment; filename*=UTF-8''%E6%9C%BA%E5%9C%BA.yaml").unwrap(),
             "机场"
         );
-        assert_eq!(disposition_filename("attachment; filename=\"My Sub.yaml\"").unwrap(), "My Sub");
+        assert_eq!(
+            disposition_filename("attachment; filename=\"My Sub.yaml\"").unwrap(),
+            "My Sub"
+        );
     }
 }

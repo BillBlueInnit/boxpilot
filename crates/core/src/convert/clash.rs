@@ -76,8 +76,14 @@ fn convert_proxy(p: &Yaml) -> Result<Node, String> {
     let mut out = Map::new();
     let protocol = match ty.as_str() {
         "ss" => {
-            out.insert("method".into(), json!(ystr(p, "cipher").ok_or("missing cipher")?));
-            out.insert("password".into(), json!(ystr(p, "password").unwrap_or_default()));
+            out.insert(
+                "method".into(),
+                json!(ystr(p, "cipher").ok_or("missing cipher")?),
+            );
+            out.insert(
+                "password".into(),
+                json!(ystr(p, "password").unwrap_or_default()),
+            );
             if ybool(p, "udp-over-tcp") {
                 out.insert("udp_over_tcp".into(), json!(true));
             }
@@ -98,7 +104,11 @@ fn convert_proxy(p: &Yaml) -> Result<Node, String> {
             );
             out.insert(
                 "alter_id".into(),
-                json!(ystr(p, "alterId").and_then(|a| a.parse::<u32>().ok()).unwrap_or(0)),
+                json!(
+                    ystr(p, "alterId")
+                        .and_then(|a| a.parse::<u32>().ok())
+                        .unwrap_or(0)
+                ),
             );
             if ybool(p, "global-padding") {
                 out.insert("global_padding".into(), json!(true));
@@ -127,20 +137,30 @@ fn convert_proxy(p: &Yaml) -> Result<Node, String> {
             "vless"
         }
         "trojan" => {
-            out.insert("password".into(), json!(ystr(p, "password").unwrap_or_default()));
+            out.insert(
+                "password".into(),
+                json!(ystr(p, "password").unwrap_or_default()),
+            );
             apply_tls(&mut out, p, true);
             apply_transport(&mut out, p)?;
             "trojan"
         }
         "hysteria2" | "hy2" => {
-            put(&mut out, "password", ystr(p, "password").or(ystr(p, "auth")).unwrap_or_default());
-            let ports = ystr(p, "ports").or_else(|| {
-                port_raw.contains([',', '-']).then(|| port_raw.clone())
-            });
+            put(
+                &mut out,
+                "password",
+                ystr(p, "password").or(ystr(p, "auth")).unwrap_or_default(),
+            );
+            let ports = ystr(p, "ports")
+                .or_else(|| port_raw.contains([',', '-']).then(|| port_raw.clone()));
             if let Some(ports) = ports {
                 out.insert("server_ports".into(), json!(port_ranges(&ports)));
                 if let Some(hop) = ystr(p, "hop-interval") {
-                    let hop = if hop.chars().all(|c| c.is_ascii_digit()) { format!("{hop}s") } else { hop };
+                    let hop = if hop.chars().all(|c| c.is_ascii_digit()) {
+                        format!("{hop}s")
+                    } else {
+                        hop
+                    };
                     out.insert("hop_interval".into(), json!(hop));
                 }
             }
@@ -177,7 +197,10 @@ fn convert_proxy(p: &Yaml) -> Result<Node, String> {
             if let Some(ports) = ystr(p, "ports") {
                 out.insert("server_ports".into(), json!(port_ranges(&ports)));
             }
-            for (from, to) in [("recv-window-conn", "recv_window_conn"), ("recv-window", "recv_window")] {
+            for (from, to) in [
+                ("recv-window-conn", "recv_window_conn"),
+                ("recv-window", "recv_window"),
+            ] {
                 if let Some(n) = ystr(p, from).and_then(|v| v.parse::<u64>().ok()) {
                     out.insert(to.into(), json!(n));
                 }
@@ -193,7 +216,11 @@ fn convert_proxy(p: &Yaml) -> Result<Node, String> {
                 return Err("TUIC v4 (token) is not supported by sing-box".into());
             }
             out.insert("uuid".into(), json!(ystr(p, "uuid").ok_or("missing uuid")?));
-            put(&mut out, "password", ystr(p, "password").unwrap_or_default());
+            put(
+                &mut out,
+                "password",
+                ystr(p, "password").unwrap_or_default(),
+            );
             if let Some(cc) = ystr(p, "congestion-controller") {
                 out.insert("congestion_control".into(), json!(cc));
             }
@@ -215,29 +242,42 @@ fn convert_proxy(p: &Yaml) -> Result<Node, String> {
             "tuic"
         }
         "wireguard" | "wg" => {
-            let (peer_server, peer_port, public_key, psk, reserved_v) =
-                match p.get("peers").and_then(Yaml::as_sequence).and_then(|s| s.first()) {
-                    Some(peer) => (
-                        ystr(peer, "server").unwrap_or(server.clone()),
-                        ystr(peer, "port").and_then(|x| x.parse().ok()).unwrap_or(port),
-                        ystr(peer, "public-key"),
-                        ystr(peer, "pre-shared-key"),
-                        peer.get("reserved").cloned(),
-                    ),
-                    None => (
-                        server.clone(),
-                        port,
-                        ystr(p, "public-key"),
-                        ystr(p, "pre-shared-key"),
-                        p.get("reserved").cloned(),
-                    ),
-                };
+            let (peer_server, peer_port, public_key, psk, reserved_v) = match p
+                .get("peers")
+                .and_then(Yaml::as_sequence)
+                .and_then(|s| s.first())
+            {
+                Some(peer) => (
+                    ystr(peer, "server").unwrap_or(server.clone()),
+                    ystr(peer, "port")
+                        .and_then(|x| x.parse().ok())
+                        .unwrap_or(port),
+                    ystr(peer, "public-key"),
+                    ystr(peer, "pre-shared-key"),
+                    peer.get("reserved").cloned(),
+                ),
+                None => (
+                    server.clone(),
+                    port,
+                    ystr(p, "public-key"),
+                    ystr(p, "pre-shared-key"),
+                    p.get("reserved").cloned(),
+                ),
+            };
             let mut address = Vec::new();
             if let Some(ip) = ystr(p, "ip") {
-                address.push(if ip.contains('/') { ip } else { format!("{ip}/32") });
+                address.push(if ip.contains('/') {
+                    ip
+                } else {
+                    format!("{ip}/32")
+                });
             }
             if let Some(ip6) = ystr(p, "ipv6") {
-                address.push(if ip6.contains('/') { ip6 } else { format!("{ip6}/128") });
+                address.push(if ip6.contains('/') {
+                    ip6
+                } else {
+                    format!("{ip6}/128")
+                });
             }
             let reserved = match reserved_v {
                 Some(Yaml::Sequence(seq)) => seq
@@ -246,7 +286,8 @@ fn convert_proxy(p: &Yaml) -> Result<Node, String> {
                     .collect(),
                 Some(Yaml::String(s)) => {
                     // Either "1,2,3" or a base64 client id.
-                    let nums: Vec<u8> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    let nums: Vec<u8> =
+                        s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if nums.len() == 3 {
                         nums
                     } else {
@@ -274,25 +315,52 @@ fn convert_proxy(p: &Yaml) -> Result<Node, String> {
         }
         "socks5" | "socks" => {
             out.insert("version".into(), json!("5"));
-            put(&mut out, "username", ystr(p, "username").unwrap_or_default());
-            put(&mut out, "password", ystr(p, "password").unwrap_or_default());
+            put(
+                &mut out,
+                "username",
+                ystr(p, "username").unwrap_or_default(),
+            );
+            put(
+                &mut out,
+                "password",
+                ystr(p, "password").unwrap_or_default(),
+            );
             "socks"
         }
         "http" => {
-            put(&mut out, "username", ystr(p, "username").unwrap_or_default());
-            put(&mut out, "password", ystr(p, "password").unwrap_or_default());
+            put(
+                &mut out,
+                "username",
+                ystr(p, "username").unwrap_or_default(),
+            );
+            put(
+                &mut out,
+                "password",
+                ystr(p, "password").unwrap_or_default(),
+            );
             apply_tls(&mut out, p, false);
             "http"
         }
         "anytls" => {
-            out.insert("password".into(), json!(ystr(p, "password").unwrap_or_default()));
+            out.insert(
+                "password".into(),
+                json!(ystr(p, "password").unwrap_or_default()),
+            );
             apply_tls(&mut out, p, true);
             "anytls"
         }
         "ssh" => {
             put(&mut out, "user", ystr(p, "username").unwrap_or_default());
-            put(&mut out, "password", ystr(p, "password").unwrap_or_default());
-            put(&mut out, "private_key", ystr(p, "private-key").unwrap_or_default());
+            put(
+                &mut out,
+                "password",
+                ystr(p, "password").unwrap_or_default(),
+            );
+            put(
+                &mut out,
+                "private_key",
+                ystr(p, "private-key").unwrap_or_default(),
+            );
             let host_keys = ystr_list(p, "host-key");
             if !host_keys.is_empty() {
                 out.insert("host_key".into(), json!(host_keys));
@@ -404,7 +472,9 @@ fn apply_transport(out: &mut Map<String, Value>, p: &Yaml) -> Result<(), String>
             }
         }
         "grpc" => {
-            t.service_name = p.get("grpc-opts").and_then(|o| ystr(o, "grpc-service-name"));
+            t.service_name = p
+                .get("grpc-opts")
+                .and_then(|o| ystr(o, "grpc-service-name"));
         }
         "h2" => {
             if let Some(o) = p.get("h2-opts") {
@@ -424,7 +494,10 @@ fn apply_transport(out: &mut Map<String, Value>, p: &Yaml) -> Result<(), String>
                     for (k, v) in h {
                         if k.as_str().is_some_and(|k| k.eq_ignore_ascii_case("host")) {
                             let hosts = match v {
-                                Yaml::Sequence(_) => serde_json::from_value::<Vec<String>>(yaml_to_json(v)).unwrap_or_default(),
+                                Yaml::Sequence(_) => {
+                                    serde_json::from_value::<Vec<String>>(yaml_to_json(v))
+                                        .unwrap_or_default()
+                                }
                                 Yaml::String(s) => vec![s.clone()],
                                 _ => vec![],
                             };

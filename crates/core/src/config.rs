@@ -17,7 +17,9 @@ pub const TAG_PROBE: &str = "BoxPilot-probe";
 pub const PROBE_SLOTS: usize = 8;
 pub const PROBE_PASS: &str = "bp";
 const PROBE_INBOUND: &str = "probe-in";
-const RESERVED: &[&str] = &[TAG_PROXY, TAG_AUTO, TAG_DIRECT, TAG_PROBE, "GLOBAL", "REJECT", "DIRECT"];
+const RESERVED: &[&str] = &[
+    TAG_PROXY, TAG_AUTO, TAG_DIRECT, TAG_PROBE, "GLOBAL", "REJECT", "DIRECT",
+];
 
 pub fn probe_tag(slot: usize) -> String {
     format!("{TAG_PROBE}-{slot}")
@@ -40,7 +42,11 @@ pub struct CoreVersion {
 }
 
 impl CoreVersion {
-    pub const MIN_SUPPORTED: CoreVersion = CoreVersion { major: 1, minor: 12, patch: 0 };
+    pub const MIN_SUPPORTED: CoreVersion = CoreVersion {
+        major: 1,
+        minor: 12,
+        patch: 0,
+    };
 
     /// Parses `sing-box version 1.14.4` or `1.15.0-alpha.17`, returning both
     /// the numeric `(major, minor, patch)` and the full version string including
@@ -75,8 +81,18 @@ impl CoreVersion {
         if ord != std::cmp::Ordering::Equal {
             return Some(ord);
         }
-        let pre_a = sa.split('+').next().unwrap_or(&sa).split_once('-').map(|(_, p)| p);
-        let pre_b = sb.split('+').next().unwrap_or(&sb).split_once('-').map(|(_, p)| p);
+        let pre_a = sa
+            .split('+')
+            .next()
+            .unwrap_or(&sa)
+            .split_once('-')
+            .map(|(_, p)| p);
+        let pre_b = sb
+            .split('+')
+            .next()
+            .unwrap_or(&sb)
+            .split_once('-')
+            .map(|(_, p)| p);
         Some(match (pre_a, pre_b) {
             (None, None) => std::cmp::Ordering::Equal,
             (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -94,7 +110,9 @@ impl CoreVersion {
                                 (Ok(na), Ok(nb)) => na.cmp(&nb),
                                 (Ok(_), Err(_)) => std::cmp::Ordering::Less,
                                 (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
-                                (Err(_), Err(_)) => xa.to_ascii_lowercase().cmp(&xb.to_ascii_lowercase()),
+                                (Err(_), Err(_)) => {
+                                    xa.to_ascii_lowercase().cmp(&xb.to_ascii_lowercase())
+                                }
                             };
                             if c != std::cmp::Ordering::Equal {
                                 break c;
@@ -208,7 +226,11 @@ impl TagAllocator {
     }
 
     fn alloc(&mut self, wanted: &str) -> String {
-        let base = if wanted.trim().is_empty() { "node" } else { wanted.trim() };
+        let base = if wanted.trim().is_empty() {
+            "node"
+        } else {
+            wanted.trim()
+        };
         if self.used.insert(base.to_string()) {
             return base.to_string();
         }
@@ -227,7 +249,10 @@ pub const TUN_DNS: &str = "172.19.0.2";
 /// find DoH hosts by name) to `upstream`. While the system's DNS points at
 /// TUN they would otherwise come back to the core itself.
 pub fn use_upstream_for_local_dns(config: &mut Value, upstream: IpAddr) {
-    let Some(servers) = config.pointer_mut("/dns/servers").and_then(Value::as_array_mut) else {
+    let Some(servers) = config
+        .pointer_mut("/dns/servers")
+        .and_then(Value::as_array_mut)
+    else {
         return;
     };
     for server in servers.iter_mut().filter(|s| s["type"] == "local") {
@@ -344,7 +369,11 @@ pub fn build_config(input: &BuildInput) -> BuiltConfig {
         }
         custom_group_order.push(key.clone());
         if g.own_group && g.can_own_group() && !all_tags.is_empty() {
-            let gtag = tags.alloc(if g.name.trim().is_empty() { "Custom" } else { g.name.trim() });
+            let gtag = tags.alloc(if g.name.trim().is_empty() {
+                "Custom"
+            } else {
+                g.name.trim()
+            });
             let start = match g.target.to_ascii_lowercase().as_str() {
                 "direct" => TAG_DIRECT.to_string(),
                 _ if base_known.contains(&g.target) => g.target.clone(),
@@ -354,7 +383,11 @@ pub fn build_config(input: &BuildInput) -> BuiltConfig {
             members.extend(group_tags.iter().cloned());
             members.extend(all_tags.iter().cloned());
             members.push(TAG_DIRECT.into());
-            let start = if members.contains(&start) { start } else { TAG_PROXY.to_string() };
+            let start = if members.contains(&start) {
+                start
+            } else {
+                TAG_PROXY.to_string()
+            };
             head.insert(
                 head.len() - 1 - outbounds_len,
                 json!({
@@ -379,9 +412,15 @@ pub fn build_config(input: &BuildInput) -> BuiltConfig {
     let mut proxy_dns_sets: Vec<String> = Vec::new();
     if let Some(dir) = input.rule_set_dir {
         for p in input.providers.iter().filter(|p| p.enabled) {
-            let Some(path) = provider_file(dir, p).filter(|f| f.is_file()) else { continue };
+            let Some(path) = provider_file(dir, p).filter(|f| f.is_file()) else {
+                continue;
+            };
             let tag = p.tag();
-            let format = if p.stored == Some(RuleFormat::SingBoxBinary) { "binary" } else { "source" };
+            let format = if p.stored == Some(RuleFormat::SingBoxBinary) {
+                "binary"
+            } else {
+                "source"
+            };
             rule_sets.sets.insert(
                 tag.clone(),
                 json!({ "type": "local", "tag": tag, "format": format, "path": path.to_string_lossy() }),
@@ -389,19 +428,37 @@ pub fn build_config(input: &BuildInput) -> BuiltConfig {
             let mut rule = Map::new();
             rule.insert("rule_set".into(), json!([tag]));
             if !apply_target(&mut rule, &p.target, &base_known) {
-                warnings.push(format!("rule-set {}: unknown target `{}`, using Proxy", p.name, p.target));
+                warnings.push(format!(
+                    "rule-set {}: unknown target `{}`, using Proxy",
+                    p.name, p.target
+                ));
             }
-            let is_direct_or_reject = matches!(p.target.to_ascii_lowercase().as_str(), "direct" | "reject" | "block");
+            let is_direct_or_reject = matches!(
+                p.target.to_ascii_lowercase().as_str(),
+                "direct" | "reject" | "block"
+            );
             if p.own_group && p.can_own_group() && !all_tags.is_empty() {
                 // A selector of its own: it starts on the rule-set's target and
                 // can be switched by hand or picked for like Auto.
-                let gtag = tags.alloc(if p.name.trim().is_empty() { "Rule-set" } else { &p.name });
-                let start = rule.get("outbound").and_then(Value::as_str).unwrap_or(TAG_PROXY).to_string();
+                let gtag = tags.alloc(if p.name.trim().is_empty() {
+                    "Rule-set"
+                } else {
+                    &p.name
+                });
+                let start = rule
+                    .get("outbound")
+                    .and_then(Value::as_str)
+                    .unwrap_or(TAG_PROXY)
+                    .to_string();
                 let mut members = vec![TAG_PROXY.to_string()];
                 members.extend(group_tags.iter().cloned());
                 members.extend(all_tags.iter().cloned());
                 members.push(TAG_DIRECT.into());
-                let start = if members.contains(&start) { start } else { TAG_PROXY.to_string() };
+                let start = if members.contains(&start) {
+                    start
+                } else {
+                    TAG_PROXY.to_string()
+                };
                 head.insert(
                     head.len() - 1 - outbounds_len,
                     json!({
@@ -596,7 +653,10 @@ impl<'a> RuleSets<'a> {
         if let Some(existing) = self.sets.get(&tag) {
             return (!existing.is_null()).then_some(tag);
         }
-        let spec = RuleSetSpec { tag: tag.clone(), url: url.clone() };
+        let spec = RuleSetSpec {
+            tag: tag.clone(),
+            url: url.clone(),
+        };
         self.wanted.push(spec.clone());
         let entry = match self.dir {
             Some(dir) => {
@@ -614,7 +674,11 @@ impl<'a> RuleSets<'a> {
                 }
             }
             None => {
-                let format = if url.ends_with(".json") { "source" } else { "binary" };
+                let format = if url.ends_with(".json") {
+                    "source"
+                } else {
+                    "binary"
+                };
                 let mut rs = json!({
                     "type": "remote",
                     "tag": tag,
@@ -848,8 +912,16 @@ fn parse_custom_rules(
             warnings.push(format!("rule {}: expected TYPE,VALUE,TARGET", i + 1));
             continue;
         }
-        let (kind, value, target) = (parts[0].to_ascii_lowercase(), parts[1], override_target.unwrap_or(parts[2]));
-        let values: Vec<String> = value.split('|').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect();
+        let (kind, value, target) = (
+            parts[0].to_ascii_lowercase(),
+            parts[1],
+            override_target.unwrap_or(parts[2]),
+        );
+        let values: Vec<String> = value
+            .split('|')
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .collect();
         let key = match kind.replace('_', "-").as_str() {
             "domain" => "domain",
             "domain-suffix" => "domain_suffix",
@@ -897,7 +969,10 @@ fn parse_custom_rules(
             }
         }
         if !apply_target(&mut rule, target, known_tags) {
-            warnings.push(format!("rule {}: unknown target `{target}`, using Proxy", i + 1));
+            warnings.push(format!(
+                "rule {}: unknown target `{target}`, using Proxy",
+                i + 1
+            ));
         }
         let val = Value::Object(rule);
         match &current_group {
@@ -932,28 +1007,65 @@ mod tests {
 
     #[test]
     fn version_parse() {
-        let (v, full) = CoreVersion::parse_full("sing-box version 1.14.4\n\nEnvironment: go1.25").unwrap();
-        assert_eq!(v, CoreVersion { major: 1, minor: 14, patch: 4 });
+        let (v, full) =
+            CoreVersion::parse_full("sing-box version 1.14.4\n\nEnvironment: go1.25").unwrap();
+        assert_eq!(
+            v,
+            CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 4
+            }
+        );
         assert_eq!(full, "1.14.4");
 
         let (v_pre, full_pre) =
-            CoreVersion::parse_full("sing-box version 1.15.0-alpha.17\n\nEnvironment: go1.25").unwrap();
-        assert_eq!(v_pre, CoreVersion { major: 1, minor: 15, patch: 0 });
+            CoreVersion::parse_full("sing-box version 1.15.0-alpha.17\n\nEnvironment: go1.25")
+                .unwrap();
+        assert_eq!(
+            v_pre,
+            CoreVersion {
+                major: 1,
+                minor: 15,
+                patch: 0
+            }
+        );
         assert_eq!(full_pre, "1.15.0-alpha.17");
         assert!(CoreVersion::parse("1.13.0-beta.2").unwrap().at_least(1, 13));
 
         use std::cmp::Ordering::*;
-        assert_eq!(CoreVersion::compare_semver("1.15.0-alpha.17", "1.15.0-alpha.17"), Some(Equal));
-        assert_eq!(CoreVersion::compare_semver("1.15.0-alpha.17", "1.15.0-alpha.2"), Some(Greater));
-        assert_eq!(CoreVersion::compare_semver("1.15.0-beta.1", "1.15.0-alpha.17"), Some(Greater));
-        assert_eq!(CoreVersion::compare_semver("1.15.0-rc.1", "1.15.0-beta.2"), Some(Greater));
-        assert_eq!(CoreVersion::compare_semver("1.15.0", "1.15.0-rc.1"), Some(Greater));
-        assert_eq!(CoreVersion::compare_semver("1.15.0-alpha.17", "1.14.9"), Some(Greater));
+        assert_eq!(
+            CoreVersion::compare_semver("1.15.0-alpha.17", "1.15.0-alpha.17"),
+            Some(Equal)
+        );
+        assert_eq!(
+            CoreVersion::compare_semver("1.15.0-alpha.17", "1.15.0-alpha.2"),
+            Some(Greater)
+        );
+        assert_eq!(
+            CoreVersion::compare_semver("1.15.0-beta.1", "1.15.0-alpha.17"),
+            Some(Greater)
+        );
+        assert_eq!(
+            CoreVersion::compare_semver("1.15.0-rc.1", "1.15.0-beta.2"),
+            Some(Greater)
+        );
+        assert_eq!(
+            CoreVersion::compare_semver("1.15.0", "1.15.0-rc.1"),
+            Some(Greater)
+        );
+        assert_eq!(
+            CoreVersion::compare_semver("1.15.0-alpha.17", "1.14.9"),
+            Some(Greater)
+        );
     }
 
     #[test]
     fn dns_formats() {
-        assert_eq!(dns_server("https://1.1.1.1/dns-query", "r", Some("Proxy"))["type"], "https");
+        assert_eq!(
+            dns_server("https://1.1.1.1/dns-query", "r", Some("Proxy"))["type"],
+            "https"
+        );
         let d = dns_server("tls://dns.google:853", "r", None);
         assert_eq!(d["server_port"], 853);
         assert_eq!(d["domain_resolver"], "dns-local");
@@ -963,23 +1075,42 @@ mod tests {
     #[test]
     fn full_config() {
         let a = parse_subscription("trojan://p@a.com:443#Same\nvless://u@b.com:443#Same").unwrap();
-        let b = parse_subscription("wireguard://k@1.1.1.1:51820?publickey=p#WG\nhy2://x@c.com:443#Proxy").unwrap();
+        let b = parse_subscription(
+            "wireguard://k@1.1.1.1:51820?publickey=p#WG\nhy2://x@c.com:443#Proxy",
+        )
+        .unwrap();
         let mut settings = Settings::default();
         settings.tun_enabled = true;
-        settings.custom_rules = "DOMAIN-SUFFIX,example.com,direct\ngeosite,netflix,proxy\nbad".into();
+        settings.custom_rules =
+            "DOMAIN-SUFFIX,example.com,direct\ngeosite,netflix,proxy\nbad".into();
         let out = build_config(&BuildInput {
             settings: &settings,
             groups: vec![
-                NodeGroup { name: "Sub A", nodes: &a.nodes },
-                NodeGroup { name: "Sub B", nodes: &b.nodes },
+                NodeGroup {
+                    name: "Sub A",
+                    nodes: &a.nodes,
+                },
+                NodeGroup {
+                    name: "Sub B",
+                    nodes: &b.nodes,
+                },
             ],
-            version: CoreVersion { major: 1, minor: 14, patch: 0 },
+            version: CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 0,
+            },
             rule_set_dir: None,
             providers: &[],
             custom_groups: &[],
         });
         let c = &out.config;
-        let tags: Vec<&str> = c["outbounds"].as_array().unwrap().iter().map(|o| o["tag"].as_str().unwrap()).collect();
+        let tags: Vec<&str> = c["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["tag"].as_str().unwrap())
+            .collect();
         assert_eq!(tags[0], "Proxy");
         assert!(tags.contains(&"Same"));
         assert!(tags.contains(&"Same (2)"));
@@ -989,7 +1120,12 @@ mod tests {
         assert_eq!(c["endpoints"][0]["tag"], "WG");
         assert_eq!(c["inbounds"][1]["type"], "tun");
         assert_eq!(c["http_clients"][0]["detour"], "Proxy");
-        let rs: Vec<&str> = c["route"]["rule_set"].as_array().unwrap().iter().map(|r| r["tag"].as_str().unwrap()).collect();
+        let rs: Vec<&str> = c["route"]["rule_set"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["tag"].as_str().unwrap())
+            .collect();
         assert!(rs.contains(&"geosite-netflix"));
         assert!(rs.contains(&"geoip-cn"));
         assert_eq!(out.warnings.len(), 1);
@@ -1000,8 +1136,11 @@ mod tests {
     fn rule_sets_with_their_own_group() {
         let dir = std::env::temp_dir().join(format!("bp-own-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let nodes = parse_subscription("trojan://p@a.com:443#A
-vless://u@b.com:443#B").unwrap();
+        let nodes = parse_subscription(
+            "trojan://p@a.com:443#A
+vless://u@b.com:443#B",
+        )
+        .unwrap();
         let provider = |id: &str, name: &str, target: &str, own: bool| {
             let p = RuleProvider {
                 id: id.into(),
@@ -1022,15 +1161,25 @@ vless://u@b.com:443#B").unwrap();
         ];
         let out = build_config(&BuildInput {
             settings: &Settings::default(),
-            groups: vec![NodeGroup { name: "Sub", nodes: &nodes.nodes }],
-            version: CoreVersion { major: 1, minor: 14, patch: 4 },
+            groups: vec![NodeGroup {
+                name: "Sub",
+                nodes: &nodes.nodes,
+            }],
+            version: CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 4,
+            },
             rule_set_dir: Some(&dir),
             providers: &providers,
             custom_groups: &[],
         });
         assert_eq!(
             out.provider_groups,
-            vec![("g".to_string(), "Google".to_string()), ("d".to_string(), "Domestic".to_string())]
+            vec![
+                ("g".to_string(), "Google".to_string()),
+                ("d".to_string(), "Domestic".to_string())
+            ]
         );
         let obs = out.config["outbounds"].as_array().unwrap();
         let group = obs.iter().find(|o| o["tag"] == "Google").unwrap();
@@ -1038,12 +1187,16 @@ vless://u@b.com:443#B").unwrap();
         assert_eq!(group["default"], "Proxy");
         assert_eq!(group["outbounds"], json!(["Proxy", "A", "B", "direct"]));
         // A direct rule-set's group starts on Direct.
-        assert_eq!(obs.iter().find(|o| o["tag"] == "Domestic").unwrap()["default"], "direct");
+        assert_eq!(
+            obs.iter().find(|o| o["tag"] == "Domestic").unwrap()["default"],
+            "direct"
+        );
         // Groups sit ahead of the nodes.
         let at = |tag: &str| obs.iter().position(|o| o["tag"] == tag).unwrap();
         assert!(at("Google") < at("A"));
         let rules = out.config["route"]["rules"].as_array().unwrap();
-        let outbound = |rs: &str| rules.iter().find(|r| r["rule_set"][0] == rs).unwrap()["outbound"].clone();
+        let outbound =
+            |rs: &str| rules.iter().find(|r| r["rule_set"][0] == rs).unwrap()["outbound"].clone();
         assert_eq!(outbound("rp-g"), "Google");
         assert_eq!(outbound("rp-d"), "Domestic");
         let ads = rules.iter().find(|r| r["rule_set"][0] == "rp-r").unwrap();
@@ -1060,7 +1213,11 @@ vless://u@b.com:443#B").unwrap();
         let mut c = build_config(&BuildInput {
             settings: &settings,
             groups: vec![],
-            version: CoreVersion { major: 1, minor: 14, patch: 4 },
+            version: CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 4,
+            },
             rule_set_dir: None,
             providers: &[],
             custom_groups: &[],
@@ -1072,7 +1229,11 @@ vless://u@b.com:443#B").unwrap();
         let direct = servers.iter().find(|s| s["tag"] == "dns-direct").unwrap();
         assert_eq!(direct["server"], "192.168.1.1");
         // Local rule-sets keep their type.
-        assert!(c["route"]["rule_set"].as_array().is_none_or(|r| r.iter().all(|x| x["type"] != "udp")));
+        assert!(
+            c["route"]["rule_set"]
+                .as_array()
+                .is_none_or(|r| r.iter().all(|x| x["type"] != "udp"))
+        );
     }
 
     #[test]
@@ -1081,13 +1242,20 @@ vless://u@b.com:443#B").unwrap();
         let out = build_config(&BuildInput {
             settings: &settings,
             groups: vec![],
-            version: CoreVersion { major: 1, minor: 12, patch: 0 },
+            version: CoreVersion {
+                major: 1,
+                minor: 12,
+                patch: 0,
+            },
             rule_set_dir: None,
             providers: &[],
             custom_groups: &[],
         });
         assert!(out.config.get("http_clients").is_none());
-        assert_eq!(out.config["route"]["rule_set"][0]["download_detour"], "Proxy");
+        assert_eq!(
+            out.config["route"]["rule_set"][0]["download_detour"],
+            "Proxy"
+        );
         assert_eq!(out.config["outbounds"][0]["outbounds"], json!(["direct"]));
     }
 
@@ -1101,7 +1269,11 @@ vless://u@b.com:443#B").unwrap();
         let out = build_config(&BuildInput {
             settings: &settings,
             groups: vec![],
-            version: CoreVersion { major: 1, minor: 14, patch: 4 },
+            version: CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 4,
+            },
             rule_set_dir: Some(&dir),
             providers: &[],
             custom_groups: &[],
@@ -1113,7 +1285,11 @@ vless://u@b.com:443#B").unwrap();
         assert_eq!(out.missing_rule_sets.len(), 3);
         assert!(out.config.get("http_clients").is_none());
         let rules = out.config["route"]["rules"].to_string();
-        assert!(!rules.contains("geoip-cn") && !rules.contains("netflix") && rules.contains("geosite-cn"));
+        assert!(
+            !rules.contains("geoip-cn")
+                && !rules.contains("netflix")
+                && rules.contains("geosite-cn")
+        );
 
         let provider = RuleProvider {
             id: "abc".into(),
@@ -1126,7 +1302,11 @@ vless://u@b.com:443#B").unwrap();
         let out = build_config(&BuildInput {
             settings: &settings,
             groups: vec![],
-            version: CoreVersion { major: 1, minor: 14, patch: 4 },
+            version: CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 4,
+            },
             rule_set_dir: Some(&dir),
             providers: std::slice::from_ref(&provider),
             custom_groups: &[],
@@ -1141,16 +1321,32 @@ vless://u@b.com:443#B").unwrap();
     }
 
     fn auto_group(settings: &Settings) -> Value {
-        let a = parse_subscription("trojan://p@a.com:443#HK-1\ntrojan://p@b.com:443#JP-1\ntrojan://p@c.com:443#JP-2").unwrap();
+        let a = parse_subscription(
+            "trojan://p@a.com:443#HK-1\ntrojan://p@b.com:443#JP-1\ntrojan://p@c.com:443#JP-2",
+        )
+        .unwrap();
         let out = build_config(&BuildInput {
             settings,
-            groups: vec![NodeGroup { name: "Sub", nodes: &a.nodes }],
-            version: CoreVersion { major: 1, minor: 14, patch: 4 },
+            groups: vec![NodeGroup {
+                name: "Sub",
+                nodes: &a.nodes,
+            }],
+            version: CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 4,
+            },
             rule_set_dir: None,
             providers: &[],
             custom_groups: &[],
         });
-        out.config["outbounds"].as_array().unwrap().iter().find(|o| o["tag"] == TAG_AUTO).unwrap().clone()
+        out.config["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == TAG_AUTO)
+            .unwrap()
+            .clone()
     }
 
     #[test]
@@ -1174,7 +1370,11 @@ vless://u@b.com:443#B").unwrap();
             build_config(&BuildInput {
                 settings: s,
                 groups: vec![],
-                version: CoreVersion { major: 1, minor: 14, patch: 4 },
+                version: CoreVersion {
+                    major: 1,
+                    minor: 14,
+                    patch: 4,
+                },
                 rule_set_dir: None,
                 providers: &[],
                 custom_groups: &[],
@@ -1214,8 +1414,15 @@ vless://u@b.com:443#B").unwrap();
         s.custom_rules = "DOMAIN-SUFFIX,my-ai.test,AI Services".into();
         let out = build_config(&BuildInput {
             settings: &s,
-            groups: vec![NodeGroup { name: "Sub", nodes: &nodes.nodes }],
-            version: CoreVersion { major: 1, minor: 14, patch: 4 },
+            groups: vec![NodeGroup {
+                name: "Sub",
+                nodes: &nodes.nodes,
+            }],
+            version: CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 4,
+            },
             rule_set_dir: Some(&dir),
             providers: std::slice::from_ref(&p),
             custom_groups: &[],
@@ -1225,17 +1432,24 @@ vless://u@b.com:443#B").unwrap();
         assert_eq!(out.config["dns"]["final"], "dns-direct");
         let rules = out.config["route"]["rules"].as_array().unwrap();
         // Custom rule targets the rule-set's own group without falling back to Proxy.
-        let custom_rule = rules.iter().find(|r| r["domain_suffix"][0] == "my-ai.test").unwrap();
+        let custom_rule = rules
+            .iter()
+            .find(|r| r["domain_suffix"][0] == "my-ai.test")
+            .unwrap();
         assert_eq!(custom_rule["outbound"], "AI Services");
         // Probe pool emits PROBE_SLOTS auth_user rules.
-        let probe_rules = rules.iter().filter(|r| r["inbound"][0] == PROBE_INBOUND).count();
+        let probe_rules = rules
+            .iter()
+            .filter(|r| r["inbound"][0] == PROBE_INBOUND)
+            .count();
         assert_eq!(probe_rules, PROBE_SLOTS);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn custom_rule_groups_emit_selectors_and_priority() {
-        let nodes = parse_subscription("trojan://p@a.com:443#US-1\nvless://u@b.com:443#JP-1").unwrap();
+        let nodes =
+            parse_subscription("trojan://p@a.com:443#US-1\nvless://u@b.com:443#JP-1").unwrap();
         let groups = vec![
             CustomRuleGroup {
                 id: "g-work".into(),
@@ -1278,18 +1492,31 @@ DOMAIN-SUFFIX,paused.test,reject
 
         let out = build_config(&BuildInput {
             settings: &s,
-            groups: vec![NodeGroup { name: "Sub", nodes: &nodes.nodes }],
-            version: CoreVersion { major: 1, minor: 14, patch: 4 },
+            groups: vec![NodeGroup {
+                name: "Sub",
+                nodes: &nodes.nodes,
+            }],
+            version: CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 4,
+            },
             rule_set_dir: None,
             providers: &[],
             custom_groups: &groups,
         });
         assert!(out.warnings.is_empty(), "warnings: {:?}", out.warnings);
-        assert_eq!(out.custom_rule_groups, vec![("g-ai".into(), "My AI".into())]);
+        assert_eq!(
+            out.custom_rule_groups,
+            vec![("g-ai".into(), "My AI".into())]
+        );
         let obs = out.config["outbounds"].as_array().unwrap();
         let ai_sel = obs.iter().find(|o| o["tag"] == "My AI").unwrap();
         assert_eq!(ai_sel["type"], "selector");
-        assert_eq!(ai_sel["outbounds"], json!(["Proxy", "US-1", "JP-1", "direct"]));
+        assert_eq!(
+            ai_sel["outbounds"],
+            json!(["Proxy", "US-1", "JP-1", "direct"])
+        );
         let rules = out.config["route"]["rules"].as_array().unwrap();
         let pos = |dom: &str| rules.iter().position(|r| r["domain_suffix"][0] == dom);
         let p_top = pos("top.example").unwrap();
@@ -1316,12 +1543,21 @@ DOMAIN-SUFFIX,paused.test,reject
         let off = build_config(&BuildInput {
             settings: &s,
             groups: vec![],
-            version: CoreVersion { major: 1, minor: 14, patch: 4 },
+            version: CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 4,
+            },
             rule_set_dir: None,
             providers: &[],
             custom_groups: &[],
         });
-        let tun_off = off.config["inbounds"].as_array().unwrap().iter().find(|i| i["type"] == "tun").unwrap();
+        let tun_off = off.config["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["type"] == "tun")
+            .unwrap();
         assert_eq!(tun_off["strict_route"], json!(true));
         assert!(tun_off.get("route_exclude_address").is_none());
 
@@ -1335,12 +1571,21 @@ DOMAIN-SUFFIX,paused.test,reject
         let on = build_config(&BuildInput {
             settings: &s,
             groups: vec![],
-            version: CoreVersion { major: 1, minor: 14, patch: 4 },
+            version: CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 4,
+            },
             rule_set_dir: None,
             providers: &[],
             custom_groups: &[],
         });
-        let tun = on.config["inbounds"].as_array().unwrap().iter().find(|i| i["type"] == "tun").unwrap();
+        let tun = on.config["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["type"] == "tun")
+            .unwrap();
         assert_eq!(tun["strict_route"], json!(false));
         let excluded = tun["route_exclude_address"].as_array().unwrap();
         assert!(excluded.contains(&json!("10.0.0.0/8")));
@@ -1349,16 +1594,32 @@ DOMAIN-SUFFIX,paused.test,reject
         assert!(!excluded.contains(&json!("172.16.0.0/12")));
 
         let route_rules = on.config["route"]["rules"].as_array().unwrap();
-        let pos_global = route_rules.iter().position(|r| r["clash_mode"] == "Global").unwrap();
-        let pos_proc = route_rules.iter().position(|r| {
-            r["outbound"] == "direct"
-                && r["process_name"].as_array().is_some_and(|a| a.contains(&json!("EAAntiCheat.GameService.exe")))
-        }).unwrap();
-        let pos_dom = route_rules.iter().position(|r| {
-            r["outbound"] == "direct"
-                && r["domain_suffix"].as_array().is_some_and(|a| a.contains(&json!("anticheat.ea.com")))
-        }).unwrap();
-        let pos_custom = route_rules.iter().position(|r| r["domain_suffix"][0] == "ea.com").unwrap();
+        let pos_global = route_rules
+            .iter()
+            .position(|r| r["clash_mode"] == "Global")
+            .unwrap();
+        let pos_proc = route_rules
+            .iter()
+            .position(|r| {
+                r["outbound"] == "direct"
+                    && r["process_name"]
+                        .as_array()
+                        .is_some_and(|a| a.contains(&json!("EAAntiCheat.GameService.exe")))
+            })
+            .unwrap();
+        let pos_dom = route_rules
+            .iter()
+            .position(|r| {
+                r["outbound"] == "direct"
+                    && r["domain_suffix"]
+                        .as_array()
+                        .is_some_and(|a| a.contains(&json!("anticheat.ea.com")))
+            })
+            .unwrap();
+        let pos_custom = route_rules
+            .iter()
+            .position(|r| r["domain_suffix"][0] == "ea.com")
+            .unwrap();
         assert!(pos_global < pos_proc && pos_proc < pos_dom && pos_dom < pos_custom);
 
         let procs = route_rules[pos_proc]["process_name"].as_array().unwrap();
@@ -1372,16 +1633,32 @@ DOMAIN-SUFFIX,paused.test,reject
         assert!(!doms.contains(&json!("anticheat.riotgames.com")));
 
         let dns_rules = on.config["dns"]["rules"].as_array().unwrap();
-        let dns_global = dns_rules.iter().position(|r| r["clash_mode"] == "Global").unwrap();
-        let dns_proc = dns_rules.iter().position(|r| {
-            r["server"] == "dns-direct"
-                && r["process_name"].as_array().is_some_and(|a| a.contains(&json!("EAAntiCheat.GameService.exe")))
-        }).unwrap();
-        let dns_dom = dns_rules.iter().position(|r| {
-            r["server"] == "dns-direct"
-                && r["domain_suffix"].as_array().is_some_and(|a| a.contains(&json!("anticheat.ea.com")))
-        }).unwrap();
-        let dns_fakeip = dns_rules.iter().position(|r| r["server"] == "dns-fakeip").unwrap();
+        let dns_global = dns_rules
+            .iter()
+            .position(|r| r["clash_mode"] == "Global")
+            .unwrap();
+        let dns_proc = dns_rules
+            .iter()
+            .position(|r| {
+                r["server"] == "dns-direct"
+                    && r["process_name"]
+                        .as_array()
+                        .is_some_and(|a| a.contains(&json!("EAAntiCheat.GameService.exe")))
+            })
+            .unwrap();
+        let dns_dom = dns_rules
+            .iter()
+            .position(|r| {
+                r["server"] == "dns-direct"
+                    && r["domain_suffix"]
+                        .as_array()
+                        .is_some_and(|a| a.contains(&json!("anticheat.ea.com")))
+            })
+            .unwrap();
+        let dns_fakeip = dns_rules
+            .iter()
+            .position(|r| r["server"] == "dns-fakeip")
+            .unwrap();
         assert!(dns_global < dns_proc && dns_proc < dns_dom && dns_dom < dns_fakeip);
     }
 }

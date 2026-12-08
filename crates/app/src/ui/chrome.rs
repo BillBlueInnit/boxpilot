@@ -36,7 +36,9 @@ pub fn drag_region(id: impl Into<ElementId>) -> Stateful<Div> {
                 window.start_window_move();
             }
         })
-        .on_mouse_down(gpui_kit::MouseButton::Right, |e, window, _| window.show_window_menu(e.position));
+        .on_mouse_down(gpui_kit::MouseButton::Right, |e, window, _| {
+            window.show_window_menu(e.position)
+        });
     d
 }
 
@@ -112,12 +114,21 @@ pub fn compositor_frames_windows() -> bool {
             Ok("client") => return false,
             _ => {}
         }
-        ["NIRI_SOCKET", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "I3SOCK"]
-            .iter()
-            .any(|v| std::env::var_os(v).is_some())
+        [
+            "NIRI_SOCKET",
+            "SWAYSOCK",
+            "HYPRLAND_INSTANCE_SIGNATURE",
+            "I3SOCK",
+        ]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some())
             || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| {
-                d.split(':')
-                    .any(|d| matches!(d.to_ascii_lowercase().as_str(), "niri" | "sway" | "hyprland" | "river" | "i3"))
+                d.split(':').any(|d| {
+                    matches!(
+                        d.to_ascii_lowercase().as_str(),
+                        "niri" | "sway" | "hyprland" | "river" | "i3"
+                    )
+                })
             })
     });
     cfg!(target_os = "linux") && *FRAMES
@@ -128,7 +139,13 @@ pub fn compositor_frames_windows() -> bool {
 /// client-decorated, framed by gpui-kit's Root).
 pub fn linux_decorations() -> Option<gpui_kit::WindowDecorations> {
     use gpui_kit::WindowDecorations::{Client, Server};
-    cfg!(target_os = "linux").then(|| if compositor_frames_windows() { Server } else { Client })
+    cfg!(target_os = "linux").then(|| {
+        if compositor_frames_windows() {
+            Server
+        } else {
+            Client
+        }
+    })
 }
 
 /// Whether this window draws its own decorations (always on Windows and
@@ -136,7 +153,10 @@ pub fn linux_decorations() -> Option<gpui_kit::WindowDecorations> {
 fn client_decorated(window: &Window) -> bool {
     #[cfg(target_os = "linux")]
     {
-        matches!(window.window_decorations(), gpui_kit::Decorations::Client { .. })
+        matches!(
+            window.window_decorations(),
+            gpui_kit::Decorations::Client { .. }
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -150,7 +170,14 @@ fn client_decorated(window: &Window) -> bool {
 /// pixels at 125 % / 150 % scale and draw each 1 px stroke as two half-tone
 /// lines (a doubled square); Windows hints its own glyphs onto the pixel grid.
 /// Takes `hover` while the pointer is within `area` around the glyph's centre.
-fn grid_glyph(control: Control, maximized: bool, size: f32, color: Hsla, hover: Hsla, area: (f32, f32)) -> impl IntoElement {
+fn grid_glyph(
+    control: Control,
+    maximized: bool,
+    size: f32,
+    color: Hsla,
+    hover: Hsla,
+    area: (f32, f32),
+) -> impl IntoElement {
     use gpui_kit::{Bounds, canvas, fill, point};
     canvas(
         |_, _, _| (),
@@ -169,7 +196,10 @@ fn grid_glyph(control: Control, maximized: bool, size: f32, color: Hsla, hover: 
             let color = if over { hover } else { color };
             let (x0, y0) = (on_grid(cx - side / 2.0), on_grid(cy - side / 2.0));
             let mut rect = |x: f32, y: f32, w: f32, h: f32| {
-                window.paint_quad(fill(Bounds::new(point(px(x), px(y)), gpui_kit::size(px(w), px(h))), color));
+                window.paint_quad(fill(
+                    Bounds::new(point(px(x), px(y)), gpui_kit::size(px(w), px(h))),
+                    color,
+                ));
             };
             let mut outline = |x: f32, y: f32, w: f32, h: f32| {
                 rect(x, y, w, line);
@@ -185,7 +215,10 @@ fn grid_glyph(control: Control, maximized: bool, size: f32, color: Hsla, hover: 
                     let off = side - inner;
                     outline(x0, y0 + off, inner, inner);
                     let mut rect = |x: f32, y: f32, w: f32, h: f32| {
-                        window.paint_quad(fill(Bounds::new(point(px(x), px(y)), gpui_kit::size(px(w), px(h))), color));
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(x), px(y)), gpui_kit::size(px(w), px(h))),
+                            color,
+                        ));
                     };
                     rect(x0 + off, y0, inner, line);
                     rect(x0 + side - line, y0, line, inner);
@@ -226,14 +259,34 @@ mod windows {
     fn button(control: Control, maximized: bool, active: bool, cx: &App) -> impl IntoElement {
         let dark = cx.theme().is_dark();
         // WinUI caption button brushes.
-        let fg: Hsla = if dark { hsla(0., 0., 1., 1.) } else { hsla(0., 0., 0., 0.8956) };
+        let fg: Hsla = if dark {
+            hsla(0., 0., 1., 1.)
+        } else {
+            hsla(0., 0., 0., 0.8956)
+        };
         let fg = if active { fg } else { fg.opacity(0.36) };
         let (hover_bg, pressed_bg, hover_fg): (Hsla, Hsla, Hsla) = match control {
-            Control::Close => (rgb(0xC42B1C).into(), rgb(0xC42B1C).into(), rgb(0xFFFFFF).into()),
-            _ if dark => (hsla(0., 0., 1., 0.0605), hsla(0., 0., 1., 0.0419), fg.opacity(1.0)),
-            _ => (hsla(0., 0., 0., 0.0373), hsla(0., 0., 0., 0.0241), fg.opacity(1.0)),
+            Control::Close => (
+                rgb(0xC42B1C).into(),
+                rgb(0xC42B1C).into(),
+                rgb(0xFFFFFF).into(),
+            ),
+            _ if dark => (
+                hsla(0., 0., 1., 0.0605),
+                hsla(0., 0., 1., 0.0419),
+                fg.opacity(1.0),
+            ),
+            _ => (
+                hsla(0., 0., 0., 0.0373),
+                hsla(0., 0., 0., 0.0241),
+                fg.opacity(1.0),
+            ),
         };
-        let pressed_fg = if control == Control::Close { hsla(0., 0., 1., 0.7) } else { fg.opacity(0.6) };
+        let pressed_fg = if control == Control::Close {
+            hsla(0., 0., 1., 0.7)
+        } else {
+            fg.opacity(0.6)
+        };
         div()
             .id(match control {
                 Control::Minimize => "caption-min",
@@ -261,7 +314,9 @@ mod windows {
                 Control::Maximize => WindowControlArea::Max,
                 Control::Close => WindowControlArea::Close,
             })
-            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation()
+            })
             .on_click(move |_, window, cx| match control {
                 Control::Minimize => window.minimize_window(),
                 Control::Maximize => crate::platform::toggle_maximize(window),
@@ -275,12 +330,14 @@ mod windows {
             // on the pixel grid (see `grid_glyph`).
             .map(|d| match control {
                 Control::Close => d.child("\u{E8BB}"),
-                _ => d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(super::grid_glyph(control, maximized, 10., fg, hover_fg, (46., CAPTION_H))),
-                ),
+                _ => d.child(div().absolute().inset_0().child(super::grid_glyph(
+                    control,
+                    maximized,
+                    10.,
+                    fg,
+                    hover_fg,
+                    (46., CAPTION_H),
+                ))),
             })
     }
 }
@@ -298,8 +355,14 @@ mod linux {
     }
 
     fn style() -> Style {
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_ascii_uppercase();
-        if desktop.contains("KDE") { Style::Breeze } else { Style::Adwaita }
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if desktop.contains("KDE") {
+            Style::Breeze
+        } else {
+            Style::Adwaita
+        }
     }
 
     /// GNOME's `button-layout`, e.g. `appmenu:minimize,maximize,close` or
@@ -310,7 +373,12 @@ mod linux {
             .output()
             .ok()
             .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_matches('\'').to_string())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .trim_matches('\'')
+                    .to_string()
+            })
             .unwrap_or_else(|| "appmenu:minimize,maximize,close".into());
         let parse = |part: &str| {
             part.split(',')
@@ -325,7 +393,10 @@ mod linux {
         let (left, right) = raw.split_once(':').unwrap_or(("", raw.as_str()));
         let (left, right) = (parse(left), parse(right));
         if left.is_empty() && right.is_empty() {
-            (vec![], vec![Control::Minimize, Control::Maximize, Control::Close])
+            (
+                vec![],
+                vec![Control::Minimize, Control::Maximize, Control::Close],
+            )
         } else {
             (left, right)
         }
@@ -359,7 +430,12 @@ mod linux {
         // hover, red for close.
         let (rest, hover, pressed, hover_fg) = match (style, control) {
             (Style::Adwaita, _) => (fg.opacity(0.1), fg.opacity(0.15), fg.opacity(0.3), fg),
-            (Style::Breeze, Control::Close) => (fg.opacity(0.0), t.danger, t.danger.opacity(0.8), t.danger_foreground),
+            (Style::Breeze, Control::Close) => (
+                fg.opacity(0.0),
+                t.danger,
+                t.danger.opacity(0.8),
+                t.danger_foreground,
+            ),
             (Style::Breeze, _) => (fg.opacity(0.0), fg.opacity(0.12), fg.opacity(0.2), fg),
         };
         div()
@@ -400,12 +476,14 @@ mod linux {
             // drawn on the pixel grid (see `grid_glyph`).
             .map(|d| match control {
                 Control::Close => d.child(Icon::new(IconName::WindowClose).size(px(14.))),
-                _ => d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(super::grid_glyph(control, maximized, 8., fg, hover_fg, (24., 24.))),
-                ),
+                _ => d.child(div().absolute().inset_0().child(super::grid_glyph(
+                    control,
+                    maximized,
+                    8.,
+                    fg,
+                    hover_fg,
+                    (24., 24.),
+                ))),
             })
     }
 }

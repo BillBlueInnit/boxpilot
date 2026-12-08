@@ -69,7 +69,11 @@ impl LogLine {
         while !message.is_char_boundary(end) {
             end -= 1;
         }
-        Self { time, level, message: message[..end].into() }
+        Self {
+            time,
+            level,
+            message: message[..end].into(),
+        }
     }
 
     pub fn app(level: LogLevel, message: impl AsRef<str>) -> Self {
@@ -78,7 +82,12 @@ impl LogLine {
 
     /// `HH:MM:SS`.
     pub fn clock(&self) -> String {
-        format!("{:02}:{:02}:{:02}", self.time / 3600, self.time / 60 % 60, self.time % 60)
+        format!(
+            "{:02}:{:02}:{:02}",
+            self.time / 3600,
+            self.time / 60 % 60,
+            self.time % 60
+        )
     }
 }
 
@@ -101,7 +110,10 @@ pub fn parse_log_line(raw: &str) -> LogLine {
     let tokens: Vec<&str> = raw.split_whitespace().take(5).collect();
     for (i, t) in tokens.iter().enumerate() {
         if let Some(level) = LogLevel::parse(t.split('[').next().unwrap_or(t)) {
-            let time = i.checked_sub(1).and_then(|p| parse_clock(tokens[p])).unwrap_or_else(now_clock);
+            let time = i
+                .checked_sub(1)
+                .and_then(|p| parse_clock(tokens[p]))
+                .unwrap_or_else(now_clock);
             let idx = raw.find(t).map(|p| p + t.len()).unwrap_or(0);
             let mut message = raw[idx..].trim();
             // Drop the "[connection-id duration]" prefix.
@@ -126,14 +138,17 @@ fn command(core: &Path) -> Command {
 
 pub async fn detect_version_full(core: &Path) -> Result<(CoreVersion, String)> {
     let mut cmd = command(core);
-    cmd
-        .arg("version")
-        .kill_on_drop(true);
+    cmd.arg("version").kill_on_drop(true);
     let out = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output())
         .await
         .context("core version check timed out")?
         .with_context(|| format!("run {}", core.display()))?;
-    anyhow::ensure!(out.status.success(), "{} version exited with {}", core.display(), out.status);
+    anyhow::ensure!(
+        out.status.success(),
+        "{} version exited with {}",
+        core.display(),
+        out.status
+    );
     let text = String::from_utf8_lossy(&out.stdout);
     CoreVersion::parse_full(&text).with_context(|| format!("unrecognized version output: {text}"))
 }
@@ -162,15 +177,21 @@ pub async fn check_config(core: &Path, config: &Path, workdir: &Path) -> Result<
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        bail!("{}", if msg.is_empty() { "configuration check failed".into() } else { msg });
+        bail!(
+            "{}",
+            if msg.is_empty() {
+                "configuration check failed".into()
+            } else {
+                msg
+            }
+        );
     }
     Ok(())
 }
 
 pub fn spawn_core(core: &Path, config: &Path, workdir: &Path) -> Result<Child> {
     let mut cmd = command(core);
-    cmd
-        .arg("run")
+    cmd.arg("run")
         .arg("-c")
         .arg(config)
         .arg("-D")
@@ -188,7 +209,8 @@ pub fn spawn_core(core: &Path, config: &Path, workdir: &Path) -> Result<Child> {
             Ok(())
         });
     }
-    cmd.spawn().with_context(|| format!("start {}", core.display()))
+    cmd.spawn()
+        .with_context(|| format!("start {}", core.display()))
 }
 
 /// Stops the core. On Unix it gets SIGTERM first, so a TUN core can remove
@@ -200,7 +222,10 @@ pub async fn terminate(child: &mut Child) {
         unsafe {
             libc::kill(pid as i32, libc::SIGTERM);
         }
-        if tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await.is_ok() {
+        if tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
+            .await
+            .is_ok()
+        {
             return;
         }
     }
@@ -228,10 +253,15 @@ mod tests {
 
     #[test]
     fn parses_sing_box_lines() {
-        let l = parse_log_line("+0800 2026-10-26 12:00:01 INFO [3514528287 0ms] inbound/mixed[mixed-in]: inbound connection to www.google.com:443");
+        let l = parse_log_line(
+            "+0800 2026-10-26 12:00:01 INFO [3514528287 0ms] inbound/mixed[mixed-in]: inbound connection to www.google.com:443",
+        );
         assert_eq!(l.level, LogLevel::Info);
         assert_eq!(l.clock(), "12:00:01");
-        assert_eq!(&*l.message, "inbound/mixed[mixed-in]: inbound connection to www.google.com:443");
+        assert_eq!(
+            &*l.message,
+            "inbound/mixed[mixed-in]: inbound connection to www.google.com:443"
+        );
         let l = parse_log_line("FATAL[0000] start service: bind: address already in use");
         assert_eq!(l.level, LogLevel::Error);
         assert_eq!(&*l.message, "start service: bind: address already in use");

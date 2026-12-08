@@ -114,7 +114,10 @@ impl RuleProvider {
 
     /// Whether matches can go through a group of their own; rejected ones go nowhere.
     pub fn can_own_group(&self) -> bool {
-        !matches!(self.target.to_ascii_lowercase().as_str(), "reject" | "block")
+        !matches!(
+            self.target.to_ascii_lowercase().as_str(),
+            "reject" | "block"
+        )
     }
 
     pub fn next_due(&self) -> Option<i64> {
@@ -126,7 +129,11 @@ impl RuleProvider {
         };
         let regular = last + self.interval_hours as i64 * 3600;
         match (self.last_error.is_some(), self.last_attempt) {
-            (true, Some(a)) if a > last => Some(if regular > a { regular.min(a + 1800) } else { a + 1800 }),
+            (true, Some(a)) if a > last => Some(if regular > a {
+                regular.min(a + 1800)
+            } else {
+                a + 1800
+            }),
             _ => Some(regular),
         }
     }
@@ -167,7 +174,10 @@ impl Default for CustomRuleGroup {
 impl CustomRuleGroup {
     /// Whether matches can go through a group of their own; rejected ones go nowhere.
     pub fn can_own_group(&self) -> bool {
-        !matches!(self.target.to_ascii_lowercase().as_str(), "reject" | "block")
+        !matches!(
+            self.target.to_ascii_lowercase().as_str(),
+            "reject" | "block"
+        )
     }
 
     /// Target string displayed and written to `CustomRule.list` for member rules.
@@ -201,13 +211,27 @@ pub fn convert_rules(source: &str, format: RuleFormat, data: &[u8]) -> Result<Co
             if !data.starts_with(SRS_MAGIC) {
                 return Err("not a sing-box binary rule-set".into());
             }
-            Ok(Converted { format, bytes: data.to_vec(), rule_count: 0, skipped: 0 })
+            Ok(Converted {
+                format,
+                bytes: data.to_vec(),
+                rule_count: 0,
+                skipped: 0,
+            })
         }
         RuleFormat::SingBoxSource => {
-            let v: Value = serde_json::from_slice(data).map_err(|e| format!("invalid JSON: {e}"))?;
-            let rules = v.get("rules").and_then(Value::as_array).ok_or("no `rules` array")?;
+            let v: Value =
+                serde_json::from_slice(data).map_err(|e| format!("invalid JSON: {e}"))?;
+            let rules = v
+                .get("rules")
+                .and_then(Value::as_array)
+                .ok_or("no `rules` array")?;
             let count = rules.iter().map(count_items).sum();
-            Ok(Converted { format, bytes: data.to_vec(), rule_count: count, skipped: 0 })
+            Ok(Converted {
+                format,
+                bytes: data.to_vec(),
+                rule_count: count,
+                skipped: 0,
+            })
         }
         RuleFormat::Clash | RuleFormat::ClashDomain | RuleFormat::ClashIpCidr => {
             let text = String::from_utf8_lossy(data);
@@ -257,11 +281,16 @@ fn detect(source: &str, data: &[u8]) -> RuleFormat {
     let entries: Vec<&str> = trimmed
         .lines()
         .map(|l| l.trim().trim_start_matches("- ").trim_matches(['\'', '"']))
-        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("//") && *l != "payload:")
+        .filter(|l| {
+            !l.is_empty() && !l.starts_with('#') && !l.starts_with("//") && *l != "payload:"
+        })
         .take(50)
         .collect();
     if !entries.is_empty() && entries.iter().all(|l| !l.contains(',')) {
-        if entries.iter().all(|l| l.contains('/') && l.parse::<IpNet>().is_ok()) {
+        if entries
+            .iter()
+            .all(|l| l.contains('/') && l.parse::<IpNet>().is_ok())
+        {
             return RuleFormat::ClashIpCidr;
         }
         return RuleFormat::ClashDomain;
@@ -400,8 +429,13 @@ pub fn clash_to_source(text: &str, format: RuleFormat) -> (SourceSet, usize) {
     let mut skipped = 0;
     for raw in text.lines() {
         let line = raw.trim().trim_start_matches('\u{feff}');
-        let line = line.strip_prefix("- ").unwrap_or(line).trim().trim_matches(['\'', '"']);
-        if line.is_empty() || line.starts_with('#') || line.starts_with("//") || line.ends_with(':') {
+        let line = line
+            .strip_prefix("- ")
+            .unwrap_or(line)
+            .trim()
+            .trim_matches(['\'', '"']);
+        if line.is_empty() || line.starts_with('#') || line.starts_with("//") || line.ends_with(':')
+        {
             continue;
         }
         match format {
@@ -484,7 +518,11 @@ pub fn base_domain(host: &str) -> Option<String> {
     }
     // Two-letter countries with a second level: example.com.cn, example.co.jp.
     let n = labels.len();
-    let keep = if n >= 3 && labels[n - 1].len() == 2 && SECOND_LEVEL.contains(&labels[n - 2]) { 3 } else { 2 };
+    let keep = if n >= 3 && labels[n - 1].len() == 2 && SECOND_LEVEL.contains(&labels[n - 2]) {
+        3
+    } else {
+        2
+    };
     Some(labels[n - keep..].join("."))
 }
 
@@ -499,13 +537,20 @@ pub const GROUP_PREFIX: &str = "#!group ";
 
 fn rule_dedup_key(line: &str) -> Option<String> {
     let trimmed = line.trim();
-    let body = trimmed.strip_prefix(DISABLED_PREFIX).map(str::trim).unwrap_or(trimmed);
+    let body = trimmed
+        .strip_prefix(DISABLED_PREFIX)
+        .map(str::trim)
+        .unwrap_or(trimmed);
     if body.is_empty() || body.starts_with('#') || body.starts_with("//") {
         return None;
     }
     let mut parts = body.splitn(3, ',').map(str::trim);
     let (kind, value) = (parts.next()?, parts.next()?);
-    Some(format!("{},{}", kind.to_ascii_lowercase(), value.to_ascii_lowercase()))
+    Some(format!(
+        "{},{}",
+        kind.to_ascii_lowercase(),
+        value.to_ascii_lowercase()
+    ))
 }
 
 fn parse_group_header(line: &str) -> Option<&str> {
@@ -521,9 +566,9 @@ fn find_group_section(lines: &[String], group_name: &str) -> Option<(usize, usiz
     if wanted.is_empty() {
         return None;
     }
-    let start = lines.iter().position(|l| {
-        parse_group_header(l).is_some_and(|g| g.eq_ignore_ascii_case(wanted))
-    })?;
+    let start = lines
+        .iter()
+        .position(|l| parse_group_header(l).is_some_and(|g| g.eq_ignore_ascii_case(wanted)))?;
     let end = lines[start + 1..]
         .iter()
         .position(|l| parse_group_header(l).is_some())
@@ -551,7 +596,11 @@ fn replace_rule_line_target(raw: &str, new_target: &str) -> String {
         return raw.to_string();
     }
     let rebuilt = format!("{},{},{}", parts[0], parts[1], new_target.trim());
-    if disabled { format!("{DISABLED_PREFIX}{rebuilt}") } else { rebuilt }
+    if disabled {
+        format!("{DISABLED_PREFIX}{rebuilt}")
+    } else {
+        rebuilt
+    }
 }
 
 /// Removes any `#!group ...` section that contains no rule lines and cleans up
@@ -569,7 +618,10 @@ fn prune_empty_group_headers(lines: &mut Vec<String>) {
             if !has_content {
                 lines.drain(i..end);
                 // Remove leading blank line if it's now trailing or duplicated.
-                if i > 0 && lines[i - 1].trim().is_empty() && (i >= lines.len() || lines[i].trim().is_empty()) {
+                if i > 0
+                    && lines[i - 1].trim().is_empty()
+                    && (i >= lines.len() || lines[i].trim().is_empty())
+                {
                     lines.remove(i - 1);
                     i = i.saturating_sub(1);
                 }
@@ -592,12 +644,18 @@ pub fn merge_custom_rule(text: &str, rule: &str) -> Option<String> {
     let wanted = rule_dedup_key(rule)?;
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let ungrouped_end = find_first_group_header(&lines).unwrap_or(lines.len());
-    match lines[..ungrouped_end].iter().position(|l| rule_dedup_key(l).as_deref() == Some(wanted.as_str())) {
+    match lines[..ungrouped_end]
+        .iter()
+        .position(|l| rule_dedup_key(l).as_deref() == Some(wanted.as_str()))
+    {
         Some(i) if lines[i].trim().eq_ignore_ascii_case(rule.trim()) => return None,
         Some(i) => lines[i] = rule.trim().to_string(),
         None => {
             let mut insert_at = ungrouped_end;
-            while insert_at > 0 && lines[insert_at - 1].trim().is_empty() && ungrouped_end < lines.len() {
+            while insert_at > 0
+                && lines[insert_at - 1].trim().is_empty()
+                && ungrouped_end < lines.len()
+            {
                 insert_at -= 1;
             }
             lines.insert(insert_at, rule.trim().to_string());
@@ -711,7 +769,12 @@ pub const SERVICE_PRESETS: &[ServicePreset] = &[
         geosite: "github",
         default_target: "proxy",
         default_own_group: false,
-        sample_domains: &["github.com", "githubusercontent.com", "github.io", "githubassets.com"],
+        sample_domains: &[
+            "github.com",
+            "githubusercontent.com",
+            "github.io",
+            "githubassets.com",
+        ],
     },
     ServicePreset {
         id: "google",
@@ -720,7 +783,13 @@ pub const SERVICE_PRESETS: &[ServicePreset] = &[
         geosite: "google",
         default_target: "proxy",
         default_own_group: false,
-        sample_domains: &["google.com", "googleapis.com", "gstatic.com", "gmail.com", "googleusercontent.com"],
+        sample_domains: &[
+            "google.com",
+            "googleapis.com",
+            "gstatic.com",
+            "gmail.com",
+            "googleusercontent.com",
+        ],
     },
     ServicePreset {
         id: "youtube",
@@ -810,7 +879,12 @@ pub const SERVICE_PRESETS: &[ServicePreset] = &[
         geosite: "microsoft@cn",
         default_target: "direct",
         default_own_group: false,
-        sample_domains: &["microsoft.com", "live.com", "office.com", "windowsupdate.com"],
+        sample_domains: &[
+            "microsoft.com",
+            "live.com",
+            "office.com",
+            "windowsupdate.com",
+        ],
     },
     ServicePreset {
         id: "overseas",
@@ -819,7 +893,14 @@ pub const SERVICE_PRESETS: &[ServicePreset] = &[
         geosite: "geolocation-!cn",
         default_target: "proxy",
         default_own_group: false,
-        sample_domains: &["x.com", "twitter.com", "reddit.com", "wikipedia.org", "discord.com", "instagram.com"],
+        sample_domains: &[
+            "x.com",
+            "twitter.com",
+            "reddit.com",
+            "wikipedia.org",
+            "discord.com",
+            "instagram.com",
+        ],
     },
 ];
 
@@ -909,11 +990,7 @@ pub const GAME_DIRECT_GROUPS: &[GameDirectGroup] = &[
             "EAAntiCheat.Installer.exe",
             "EAAntiCheat.exe",
         ],
-        domains: &[
-            "anticheat.ea.com",
-            "javelin.ea.com",
-            "eaanticheat.ea.com",
-        ],
+        domains: &["anticheat.ea.com", "javelin.ea.com", "eaanticheat.ea.com"],
     },
     GameDirectGroup {
         id: "eac",
@@ -923,11 +1000,7 @@ pub const GAME_DIRECT_GROUPS: &[GameDirectGroup] = &[
             "EasyAntiCheat_EOS.exe",
             "EasyAntiCheat_Setup.exe",
         ],
-        domains: &[
-            "easyanticheat.net",
-            "easy.ac",
-            "eac-cdn.com",
-        ],
+        domains: &["easyanticheat.net", "easy.ac", "eac-cdn.com"],
     },
     GameDirectGroup {
         id: "battleye",
@@ -938,20 +1011,13 @@ pub const GAME_DIRECT_GROUPS: &[GameDirectGroup] = &[
             "BEDaisy.exe",
             "BEClient_x64.exe",
         ],
-        domains: &[
-            "battleye.com",
-        ],
+        domains: &["battleye.com"],
     },
     GameDirectGroup {
         id: "vanguard",
         name: "Riot Vanguard",
-        processes: &[
-            "vgc.exe",
-            "vgtray.exe",
-        ],
-        domains: &[
-            "anticheat.riotgames.com",
-        ],
+        processes: &["vgc.exe", "vgtray.exe"],
+        domains: &["anticheat.riotgames.com"],
     },
     GameDirectGroup {
         id: "ace",
@@ -964,9 +1030,7 @@ pub const GAME_DIRECT_GROUPS: &[GameDirectGroup] = &[
             "ACE-Tray.exe",
             "ACE-Guard.exe",
         ],
-        domains: &[
-            "anticheatexpert.com",
-        ],
+        domains: &["anticheatexpert.com"],
     },
 ];
 
@@ -1017,7 +1081,10 @@ pub fn active_game_direct_lists(settings: &crate::model::Settings) -> (Vec<Strin
             }
         }
         for &d in g.domains {
-            let clean = d.trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase();
+            let clean = d
+                .trim_start_matches('.')
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
             if !clean.is_empty() && seen_dom.insert(clean.clone()) {
                 doms.push(clean);
             }
@@ -1060,7 +1127,12 @@ impl RuleProfile {
                 bypass_cn: true,
                 block_ads: true,
                 final_direct: false,
-                services: &[("ai", true), ("youtube", true), ("telegram", false), ("github", false)],
+                services: &[
+                    ("ai", true),
+                    ("youtube", true),
+                    ("telegram", false),
+                    ("github", false),
+                ],
             },
             Self::MinimalBypassCn => RuleProfileSpec {
                 bypass_cn: true,
@@ -1221,7 +1293,11 @@ pub fn normalize_custom_value(kind: CustomRuleKind, raw: &str) -> String {
         CustomRuleKind::DomainSuffix | CustomRuleKind::Domain => {
             let had_scheme = s.contains("://");
             let host = strip_url_to_host(s);
-            let host = host.trim_start_matches("*.").trim_start_matches("+.").trim_start_matches('.').trim_end_matches('.');
+            let host = host
+                .trim_start_matches("*.")
+                .trim_start_matches("+.")
+                .trim_start_matches('.')
+                .trim_end_matches('.');
             if kind == CustomRuleKind::DomainSuffix && had_scheme {
                 base_domain(host).unwrap_or_else(|| host.to_ascii_lowercase())
             } else {
@@ -1242,7 +1318,9 @@ pub fn normalize_custom_value(kind: CustomRuleKind, raw: &str) -> String {
             // macOS .app bundle picked from Finder: strip `.app` suffix.
             name.strip_suffix(".app").unwrap_or(name).to_string()
         }
-        CustomRuleKind::GeoSite | CustomRuleKind::GeoIp | CustomRuleKind::Network => s.to_ascii_lowercase(),
+        CustomRuleKind::GeoSite | CustomRuleKind::GeoIp | CustomRuleKind::Network => {
+            s.to_ascii_lowercase()
+        }
         _ => s.to_string(),
     }
 }
@@ -1269,7 +1347,11 @@ pub fn validate_custom_value(kind: CustomRuleKind, value: &str) -> Result<(), St
     if v.contains(',') {
         return Err("cannot contain commas".into());
     }
-    let parts: Vec<&str> = v.split('|').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = v
+        .split('|')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
     if parts.is_empty() {
         return Err("empty value".into());
     }
@@ -1307,9 +1389,18 @@ pub fn validate_custom_value(kind: CustomRuleKind, value: &str) -> Result<(), St
     Ok(())
 }
 
-pub fn format_custom_rule_line(kind: CustomRuleKind, value: &str, target: &str, enabled: bool) -> String {
+pub fn format_custom_rule_line(
+    kind: CustomRuleKind,
+    value: &str,
+    target: &str,
+    enabled: bool,
+) -> String {
     let body = format!("{},{},{}", kind.token(), value.trim(), target.trim());
-    if enabled { body } else { format!("{DISABLED_PREFIX}{body}") }
+    if enabled {
+        body
+    } else {
+        format!("{DISABLED_PREFIX}{body}")
+    }
 }
 
 /// Parses `CustomRule.list` into structured rows, keeping disabled rules (`#!disabled …`),
@@ -1352,9 +1443,9 @@ pub fn parse_custom_rule_list(text: &str) -> Vec<CustomRule> {
         let kind = CustomRuleKind::parse(parts[0]);
         let error = match kind {
             None => Some(format!("unknown type `{}`", parts[0])),
-            Some(k) => validate_custom_value(k, parts[1]).err().or_else(|| {
-                parts[2].is_empty().then(|| "missing target".into())
-            }),
+            Some(k) => validate_custom_value(k, parts[1])
+                .err()
+                .or_else(|| parts[2].is_empty().then(|| "missing target".into())),
         };
         out.push(CustomRule {
             line_index: idx,
@@ -1375,8 +1466,16 @@ pub fn set_custom_rule_enabled(text: &str, line_index: usize, enabled: bool) -> 
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let line = lines.get_mut(line_index)?;
     let trimmed = line.trim();
-    let body = trimmed.strip_prefix(DISABLED_PREFIX).map(str::trim).unwrap_or(trimmed).to_string();
-    *line = if enabled { body } else { format!("{DISABLED_PREFIX}{body}") };
+    let body = trimmed
+        .strip_prefix(DISABLED_PREFIX)
+        .map(str::trim)
+        .unwrap_or(trimmed)
+        .to_string();
+    *line = if enabled {
+        body
+    } else {
+        format!("{DISABLED_PREFIX}{body}")
+    };
     Some(join_custom_lines(&lines))
 }
 
@@ -1455,7 +1554,10 @@ pub fn move_custom_rule_to_group(
         None => {
             let ungrouped_end = find_first_group_header(&lines).unwrap_or(lines.len());
             let mut insert_at = ungrouped_end;
-            while insert_at > 0 && lines[insert_at - 1].trim().is_empty() && ungrouped_end < lines.len() {
+            while insert_at > 0
+                && lines[insert_at - 1].trim().is_empty()
+                && ungrouped_end < lines.len()
+            {
                 insert_at -= 1;
             }
             lines.insert(insert_at, moved_line);
@@ -1519,7 +1621,11 @@ pub fn rename_custom_rule_group_in_text(
             }
         }
     }
-    if changed { join_custom_lines(&lines) } else { text.to_string() }
+    if changed {
+        join_custom_lines(&lines)
+    } else {
+        text.to_string()
+    }
 }
 
 /// Updates the target column of every rule inside `#!group <group_name>` in `CustomRule.list`.
@@ -1529,7 +1635,11 @@ pub fn sync_custom_group_target_in_text(text: &str, group_name: &str, new_target
 
 /// Removes a `#!group <group_name>` section header and safely moves its member rules
 /// back to the Ungrouped section (ahead of any remaining `#!group ` sections).
-pub fn ungroup_custom_rule_group_in_text(text: &str, group_name: &str, fallback_target: Option<&str>) -> String {
+pub fn ungroup_custom_rule_group_in_text(
+    text: &str,
+    group_name: &str,
+    fallback_target: Option<&str>,
+) -> String {
     let wanted = group_name.trim();
     if wanted.is_empty() {
         return text.to_string();
@@ -1543,16 +1653,19 @@ pub fn ungroup_custom_rule_group_in_text(text: &str, group_name: &str, fallback_
         .into_iter()
         .skip(1)
         .filter(|l| !l.trim().is_empty())
-        .map(|l| match fallback_target.map(str::trim).filter(|t| !t.is_empty()) {
-            Some(t) => replace_rule_line_target(&l, t),
-            None => l,
-        })
+        .map(
+            |l| match fallback_target.map(str::trim).filter(|t| !t.is_empty()) {
+                Some(t) => replace_rule_line_target(&l, t),
+                None => l,
+            },
+        )
         .collect();
     prune_empty_group_headers(&mut lines);
     if !rescued.is_empty() {
         let ungrouped_end = find_first_group_header(&lines).unwrap_or(lines.len());
         let mut insert_at = ungrouped_end;
-        while insert_at > 0 && lines[insert_at - 1].trim().is_empty() && ungrouped_end < lines.len() {
+        while insert_at > 0 && lines[insert_at - 1].trim().is_empty() && ungrouped_end < lines.len()
+        {
             insert_at -= 1;
         }
         for (i, line) in rescued.drain(..).enumerate() {
@@ -1622,10 +1735,15 @@ pub fn match_rule_query(
     if settings.game_direct_bypass && settings.mode == crate::model::ProxyMode::Rule {
         let (game_procs, game_doms) = active_game_direct_lists(settings);
         if let Some(proc_name) = process.as_deref() {
-            if let Some(hit) = game_procs.iter().find(|p| p.eq_ignore_ascii_case(proc_name)) {
+            if let Some(hit) = game_procs
+                .iter()
+                .find(|p| p.eq_ignore_ascii_case(proc_name))
+            {
                 return Some(RuleMatchResult {
                     query: raw.to_string(),
-                    layer: RuleMatchLayer::BuiltIn { name: "Game direct".into() },
+                    layer: RuleMatchLayer::BuiltIn {
+                        name: "Game direct".into(),
+                    },
                     rule: format!("PROCESS-NAME,{hit}"),
                     target: "direct".into(),
                     approximate: false,
@@ -1636,7 +1754,9 @@ pub fn match_rule_query(
             if let Some(hit) = game_doms.iter().find(|s| domain_matches_suffix(d, s)) {
                 return Some(RuleMatchResult {
                     query: raw.to_string(),
-                    layer: RuleMatchLayer::BuiltIn { name: "Game direct".into() },
+                    layer: RuleMatchLayer::BuiltIn {
+                        name: "Game direct".into(),
+                    },
                     rule: format!("DOMAIN-SUFFIX,{hit}"),
                     target: "direct".into(),
                     approximate: false,
@@ -1652,23 +1772,50 @@ pub fn match_rule_query(
             return None;
         }
         let kind = r.kind?;
-        let values: Vec<&str> = r.value.split('|').map(str::trim).filter(|v| !v.is_empty()).collect();
+        let values: Vec<&str> = r
+            .value
+            .split('|')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .collect();
         let matched = match kind {
-            CustomRuleKind::Domain => domain.as_deref().is_some_and(|d| values.iter().any(|v| d.eq_ignore_ascii_case(v))),
-            CustomRuleKind::DomainSuffix => domain.as_deref().is_some_and(|d| values.iter().any(|v| domain_matches_suffix(d, v))),
-            CustomRuleKind::DomainKeyword => domain.as_deref().is_some_and(|d| values.iter().any(|v| d.contains(&v.to_ascii_lowercase()))),
+            CustomRuleKind::Domain => domain
+                .as_deref()
+                .is_some_and(|d| values.iter().any(|v| d.eq_ignore_ascii_case(v))),
+            CustomRuleKind::DomainSuffix => domain
+                .as_deref()
+                .is_some_and(|d| values.iter().any(|v| domain_matches_suffix(d, v))),
+            CustomRuleKind::DomainKeyword => domain
+                .as_deref()
+                .is_some_and(|d| values.iter().any(|v| d.contains(&v.to_ascii_lowercase()))),
             CustomRuleKind::DomainRegex => domain.as_deref().is_some_and(|d| {
-                values.iter().any(|v| regex::Regex::new(v).is_ok_and(|re| re.is_match(d)))
+                values
+                    .iter()
+                    .any(|v| regex::Regex::new(v).is_ok_and(|re| re.is_match(d)))
             }),
-            CustomRuleKind::IpCidr => ip.is_some_and(|addr| values.iter().any(|v| ip_in_cidr(addr, v))),
-            CustomRuleKind::DstPort => port.is_some_and(|p| values.iter().any(|v| v.parse::<u16>().ok() == Some(p))),
-            CustomRuleKind::ProcessName => process.as_deref().is_some_and(|p| values.iter().any(|v| p.eq_ignore_ascii_case(v))),
-            CustomRuleKind::ProcessPath => process.as_deref().is_some_and(|p| values.iter().any(|v| p.eq_ignore_ascii_case(v))),
+            CustomRuleKind::IpCidr => {
+                ip.is_some_and(|addr| values.iter().any(|v| ip_in_cidr(addr, v)))
+            }
+            CustomRuleKind::DstPort => {
+                port.is_some_and(|p| values.iter().any(|v| v.parse::<u16>().ok() == Some(p)))
+            }
+            CustomRuleKind::ProcessName => process
+                .as_deref()
+                .is_some_and(|p| values.iter().any(|v| p.eq_ignore_ascii_case(v))),
+            CustomRuleKind::ProcessPath => process
+                .as_deref()
+                .is_some_and(|p| values.iter().any(|v| p.eq_ignore_ascii_case(v))),
             CustomRuleKind::GeoSite => {
                 saw_opaque_geosite = true;
-                domain.as_deref().is_some_and(|d| values.iter().any(|v| domain_matches_geosite_hint(d, v)))
+                domain
+                    .as_deref()
+                    .is_some_and(|d| values.iter().any(|v| domain_matches_geosite_hint(d, v)))
             }
-            CustomRuleKind::GeoIp => ip.is_some_and(|addr| values.iter().any(|v| v.eq_ignore_ascii_case("cn") && ip_is_cn(addr))),
+            CustomRuleKind::GeoIp => ip.is_some_and(|addr| {
+                values
+                    .iter()
+                    .any(|v| v.eq_ignore_ascii_case("cn") && ip_is_cn(addr))
+            }),
             CustomRuleKind::RuleSet => {
                 saw_opaque_geosite = true;
                 false
@@ -1685,7 +1832,9 @@ pub fn match_rule_query(
         if let Some(approx) = eval_custom(r) {
             return Some(RuleMatchResult {
                 query: raw.to_string(),
-                layer: RuleMatchLayer::CustomRule { line_index: r.line_index },
+                layer: RuleMatchLayer::CustomRule {
+                    line_index: r.line_index,
+                },
                 rule: format!("{},{}", r.kind.unwrap().token(), r.value),
                 target: r.target.clone(),
                 approximate: approx,
@@ -1696,14 +1845,18 @@ pub fn match_rule_query(
     // 2b. Custom rule groups in group priority order (each group owns its target).
     for g in custom_groups.iter().filter(|g| g.enabled) {
         let gtarget = g.display_target().to_string();
-        for r in parsed_custom
-            .iter()
-            .filter(|r| r.group.as_deref().is_some_and(|gn| gn.eq_ignore_ascii_case(&g.name)))
-        {
+        for r in parsed_custom.iter().filter(|r| {
+            r.group
+                .as_deref()
+                .is_some_and(|gn| gn.eq_ignore_ascii_case(&g.name))
+        }) {
             if let Some(approx) = eval_custom(r) {
                 return Some(RuleMatchResult {
                     query: raw.to_string(),
-                    layer: RuleMatchLayer::CustomGroup { id: g.id.clone(), name: g.name.clone() },
+                    layer: RuleMatchLayer::CustomGroup {
+                        id: g.id.clone(),
+                        name: g.name.clone(),
+                    },
                     rule: format!("{},{}", r.kind.unwrap().token(), r.value),
                     target: gtarget,
                     approximate: approx,
@@ -1715,13 +1868,17 @@ pub fn match_rule_query(
     // 2c. Any ad-hoc `#!group` in CustomRule.list not registered in custom_groups.
     for r in parsed_custom.iter().filter(|r| {
         r.group.as_deref().is_some_and(|gn| {
-            !custom_groups.iter().any(|g| g.name.eq_ignore_ascii_case(gn))
+            !custom_groups
+                .iter()
+                .any(|g| g.name.eq_ignore_ascii_case(gn))
         })
     }) {
         if let Some(approx) = eval_custom(r) {
             return Some(RuleMatchResult {
                 query: raw.to_string(),
-                layer: RuleMatchLayer::CustomRule { line_index: r.line_index },
+                layer: RuleMatchLayer::CustomRule {
+                    line_index: r.line_index,
+                },
                 rule: format!("{},{}", r.kind.unwrap().token(), r.value),
                 target: r.target.clone(),
                 approximate: approx,
@@ -1742,10 +1899,14 @@ pub fn match_rule_query(
             if let Some(path) = crate::config::provider_file(rule_set_dir, p) {
                 if let Ok(bytes) = std::fs::read(&path) {
                     if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
-                        if json_ruleset_matches(&v, domain.as_deref(), ip, port, process.as_deref()) {
+                        if json_ruleset_matches(&v, domain.as_deref(), ip, port, process.as_deref())
+                        {
                             return Some(RuleMatchResult {
                                 query: raw.to_string(),
-                                layer: RuleMatchLayer::RuleSet { id: p.id.clone(), name: p.name.clone() },
+                                layer: RuleMatchLayer::RuleSet {
+                                    id: p.id.clone(),
+                                    name: p.name.clone(),
+                                },
                                 rule: p.name.clone(),
                                 target,
                                 approximate: false,
@@ -1759,13 +1920,22 @@ pub fn match_rule_query(
         // Binary `.srs`: check curated preset sample domains / geosite hint.
         saw_binary_provider = true;
         if let Some(d) = domain.as_deref() {
-            let preset_hit = p.preset.as_deref().and_then(service_preset).is_some_and(|sp| {
-                sp.sample_domains.iter().any(|s| domain_matches_suffix(d, s))
-            });
+            let preset_hit = p
+                .preset
+                .as_deref()
+                .and_then(service_preset)
+                .is_some_and(|sp| {
+                    sp.sample_domains
+                        .iter()
+                        .any(|s| domain_matches_suffix(d, s))
+                });
             if preset_hit {
                 return Some(RuleMatchResult {
                     query: raw.to_string(),
-                    layer: RuleMatchLayer::RuleSet { id: p.id.clone(), name: p.name.clone() },
+                    layer: RuleMatchLayer::RuleSet {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                    },
                     rule: p.name.clone(),
                     target,
                     approximate: true,
@@ -1780,7 +1950,9 @@ pub fn match_rule_query(
             if domain_matches_geosite_hint(d, "category-ads-all") {
                 return Some(RuleMatchResult {
                     query: raw.to_string(),
-                    layer: RuleMatchLayer::BuiltIn { name: "block_ads".into() },
+                    layer: RuleMatchLayer::BuiltIn {
+                        name: "block_ads".into(),
+                    },
                     rule: "geosite-category-ads-all".into(),
                     target: "reject".into(),
                     approximate: true,
@@ -1793,7 +1965,9 @@ pub fn match_rule_query(
             if domain_matches_geosite_hint(d, "cn") {
                 return Some(RuleMatchResult {
                     query: raw.to_string(),
-                    layer: RuleMatchLayer::BuiltIn { name: "bypass_cn".into() },
+                    layer: RuleMatchLayer::BuiltIn {
+                        name: "bypass_cn".into(),
+                    },
                     rule: "geosite-cn".into(),
                     target: "direct".into(),
                     approximate: true,
@@ -1804,7 +1978,9 @@ pub fn match_rule_query(
             if ip_is_cn(addr) {
                 return Some(RuleMatchResult {
                     query: raw.to_string(),
-                    layer: RuleMatchLayer::BuiltIn { name: "bypass_cn".into() },
+                    layer: RuleMatchLayer::BuiltIn {
+                        name: "bypass_cn".into(),
+                    },
                     rule: "geoip-cn".into(),
                     target: "direct".into(),
                     approximate: false,
@@ -1817,13 +1993,31 @@ pub fn match_rule_query(
     Some(RuleMatchResult {
         query: raw.to_string(),
         layer: RuleMatchLayer::Fallback,
-        rule: if settings.final_direct { "final → direct".into() } else { "final → proxy".into() },
-        target: if settings.final_direct { "direct".into() } else { "proxy".into() },
-        approximate: saw_binary_provider || saw_opaque_geosite || settings.bypass_cn || settings.block_ads,
+        rule: if settings.final_direct {
+            "final → direct".into()
+        } else {
+            "final → proxy".into()
+        },
+        target: if settings.final_direct {
+            "direct".into()
+        } else {
+            "proxy".into()
+        },
+        approximate: saw_binary_provider
+            || saw_opaque_geosite
+            || settings.bypass_cn
+            || settings.block_ads,
     })
 }
 
-fn parse_test_query(raw: &str) -> (Option<String>, Option<std::net::IpAddr>, Option<u16>, Option<String>) {
+fn parse_test_query(
+    raw: &str,
+) -> (
+    Option<String>,
+    Option<std::net::IpAddr>,
+    Option<u16>,
+    Option<String>,
+) {
     let trimmed = raw.trim();
     if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
         return (None, Some(ip), None, None);
@@ -1837,7 +2031,10 @@ fn parse_test_query(raw: &str) -> (Option<String>, Option<std::net::IpAddr>, Opt
     let authority = stripped.split(['/', '?', '#']).next().unwrap_or(stripped);
     let (host, port) = if let Some(b) = authority.strip_prefix('[') {
         let (h, rest) = b.split_once(']').unwrap_or((b, ""));
-        (h, rest.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()))
+        (
+            h,
+            rest.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()),
+        )
     } else if authority.matches(':').count() == 1 {
         let (h, p) = authority.split_once(':').unwrap();
         (h, p.parse::<u16>().ok())
@@ -1858,12 +2055,21 @@ fn parse_test_query(raw: &str) -> (Option<String>, Option<std::net::IpAddr>, Opt
         let name = name.strip_suffix(".app").unwrap_or(name).to_string();
         return (None, None, port, Some(name));
     }
-    (Some(lower.trim_end_matches('.').to_string()), None, port, None)
+    (
+        Some(lower.trim_end_matches('.').to_string()),
+        None,
+        port,
+        None,
+    )
 }
 
 fn domain_matches_suffix(domain: &str, suffix: &str) -> bool {
     let d = domain.trim_end_matches('.').to_ascii_lowercase();
-    let s = suffix.trim().trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase();
+    let s = suffix
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     if s.is_empty() {
         return false;
     }
@@ -1879,11 +2085,19 @@ fn ip_in_cidr(ip: std::net::IpAddr, cidr: &str) -> bool {
     };
     match (ip, net) {
         (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) if prefix <= 32 => {
-            let mask = if prefix == 0 { 0 } else { !0u32 << (32 - prefix) };
+            let mask = if prefix == 0 {
+                0
+            } else {
+                !0u32 << (32 - prefix)
+            };
             (u32::from(a) & mask) == (u32::from(b) & mask)
         }
         (std::net::IpAddr::V6(a), std::net::IpAddr::V6(b)) if prefix <= 128 => {
-            let mask = if prefix == 0 { 0 } else { !0u128 << (128 - prefix) };
+            let mask = if prefix == 0 {
+                0
+            } else {
+                !0u128 << (128 - prefix)
+            };
             (u128::from(a) & mask) == (u128::from(b) & mask)
         }
         _ => false,
@@ -1908,7 +2122,9 @@ fn json_ruleset_matches(
     port: Option<u16>,
     process: Option<&str>,
 ) -> bool {
-    let Some(rules) = v.get("rules").and_then(Value::as_array) else { return false };
+    let Some(rules) = v.get("rules").and_then(Value::as_array) else {
+        return false;
+    };
     fn str_list<'a>(obj: &'a serde_json::Map<String, Value>, k: &str) -> Vec<&'a str> {
         match obj.get(k) {
             Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
@@ -1917,18 +2133,32 @@ fn json_ruleset_matches(
         }
     }
     for rule in rules {
-        let Some(obj) = rule.as_object() else { continue };
+        let Some(obj) = rule.as_object() else {
+            continue;
+        };
         if let Some(d) = domain {
-            if str_list(obj, "domain").iter().any(|x| d.eq_ignore_ascii_case(x)) {
+            if str_list(obj, "domain")
+                .iter()
+                .any(|x| d.eq_ignore_ascii_case(x))
+            {
                 return true;
             }
-            if str_list(obj, "domain_suffix").iter().any(|x| domain_matches_suffix(d, x)) {
+            if str_list(obj, "domain_suffix")
+                .iter()
+                .any(|x| domain_matches_suffix(d, x))
+            {
                 return true;
             }
-            if str_list(obj, "domain_keyword").iter().any(|x| d.contains(&x.to_ascii_lowercase())) {
+            if str_list(obj, "domain_keyword")
+                .iter()
+                .any(|x| d.contains(&x.to_ascii_lowercase()))
+            {
                 return true;
             }
-            if str_list(obj, "domain_regex").iter().any(|x| regex::Regex::new(x).is_ok_and(|re| re.is_match(d))) {
+            if str_list(obj, "domain_regex")
+                .iter()
+                .any(|x| regex::Regex::new(x).is_ok_and(|re| re.is_match(d)))
+            {
                 return true;
             }
         }
@@ -1945,8 +2175,12 @@ fn json_ruleset_matches(
             }
         }
         if let Some(proc) = process {
-            if str_list(obj, "process_name").iter().any(|x| proc.eq_ignore_ascii_case(x))
-                || str_list(obj, "process_path").iter().any(|x| proc.eq_ignore_ascii_case(x))
+            if str_list(obj, "process_name")
+                .iter()
+                .any(|x| proc.eq_ignore_ascii_case(x))
+                || str_list(obj, "process_path")
+                    .iter()
+                    .any(|x| proc.eq_ignore_ascii_case(x))
             {
                 return true;
             }
@@ -1958,7 +2192,10 @@ fn json_ruleset_matches(
 fn domain_matches_geosite_hint(domain: &str, tag: &str) -> bool {
     let tag = tag.to_ascii_lowercase();
     if let Some(p) = SERVICE_PRESETS.iter().find(|p| p.geosite == tag) {
-        return p.sample_domains.iter().any(|s| domain_matches_suffix(domain, s));
+        return p
+            .sample_domains
+            .iter()
+            .any(|s| domain_matches_suffix(domain, s));
     }
     match tag.as_str() {
         "cn" => {
@@ -2022,7 +2259,9 @@ pub fn parse_acl_ini(text: &str, geosite_url: &str, geoip_url: &str) -> Vec<IniR
         let mut name = group.to_string();
         let mut first = None;
         for _ in 0..group_first.len() {
-            let Some((_, f)) = group_first.iter().find(|(n, _)| *n == name) else { break };
+            let Some((_, f)) = group_first.iter().find(|(n, _)| *n == name) else {
+                break;
+            };
             first = Some(f.to_ascii_uppercase());
             match f.strip_prefix("[]") {
                 Some(next) if group_first.iter().any(|(n, _)| n == next) => name = next.to_string(),
@@ -2037,9 +2276,11 @@ pub fn parse_acl_ini(text: &str, geosite_url: &str, geoip_url: &str) -> Vec<IniR
                 let g = group.to_lowercase();
                 if g.contains("直连") || g.contains("直連") || g.contains("direct") {
                     "direct".into()
-                } else if ["拦截", "攔截", "广告", "廣告", "净化", "淨化", "reject", "block", "adblock"]
-                    .iter()
-                    .any(|k| g.contains(k))
+                } else if [
+                    "拦截", "攔截", "广告", "廣告", "净化", "淨化", "reject", "block", "adblock",
+                ]
+                .iter()
+                .any(|k| g.contains(k))
                 {
                     "reject".into()
                 } else {
@@ -2050,17 +2291,32 @@ pub fn parse_acl_ini(text: &str, geosite_url: &str, geoip_url: &str) -> Vec<IniR
     };
     let mut out = Vec::new();
     for line in text.lines().map(str::trim) {
-        let Some(def) = line.strip_prefix("ruleset=") else { continue };
-        let Some((group, rest)) = def.split_once(',') else { continue };
+        let Some(def) = line.strip_prefix("ruleset=") else {
+            continue;
+        };
+        let Some((group, rest)) = def.split_once(',') else {
+            continue;
+        };
         let group = group.trim().to_string();
         let rest = rest.trim();
         let target = target_of(&group);
         if let Some(inline) = rest.strip_prefix("[]") {
             let (kind, value) = inline.split_once(',').unwrap_or((inline, ""));
-            let value = value.split(',').next().unwrap_or("").trim().to_ascii_lowercase();
+            let value = value
+                .split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             let (name, url) = match kind.trim().to_ascii_uppercase().as_str() {
-                "GEOIP" if !value.is_empty() => (format!("geoip-{value}"), geoip_url.replace("{name}", &value)),
-                "GEOSITE" if !value.is_empty() => (format!("geosite-{value}"), geosite_url.replace("{name}", &value)),
+                "GEOIP" if !value.is_empty() => (
+                    format!("geoip-{value}"),
+                    geoip_url.replace("{name}", &value),
+                ),
+                "GEOSITE" if !value.is_empty() => (
+                    format!("geosite-{value}"),
+                    geosite_url.replace("{name}", &value),
+                ),
                 // FINAL / MATCH is the default route; other inline rules are skipped.
                 _ => continue,
             };
@@ -2075,7 +2331,11 @@ pub fn parse_acl_ini(text: &str, geosite_url: &str, geoip_url: &str) -> Vec<IniR
         }
         // subconverter prefixes: clash-domain:, clash-ipcidr:, clash-classic:, surge:, quanx:
         let (format, url) = match rest.split_once(':') {
-            Some((p, u)) if !p.contains('/') && !p.eq_ignore_ascii_case("https") && !p.eq_ignore_ascii_case("http") => {
+            Some((p, u))
+                if !p.contains('/')
+                    && !p.eq_ignore_ascii_case("https")
+                    && !p.eq_ignore_ascii_case("http") =>
+            {
                 let f = match p.to_ascii_lowercase().as_str() {
                     "clash-domain" => RuleFormat::ClashDomain,
                     "clash-ipcidr" => RuleFormat::ClashIpCidr,
@@ -2131,7 +2391,10 @@ mod tests {
         let domain = "payload:\n  - '+.google.com'\n  - 'www.apple.com'\n  - '*.cdn.com'\n";
         let c = convert_rules("https://x/proxy.yaml", RuleFormat::Auto, domain.as_bytes()).unwrap();
         let v: Value = serde_json::from_slice(&c.bytes).unwrap();
-        assert_eq!(v["rules"][0]["domain_suffix"], json!(["google.com", ".cdn.com"]));
+        assert_eq!(
+            v["rules"][0]["domain_suffix"],
+            json!(["google.com", ".cdn.com"])
+        );
         assert_eq!(v["rules"][0]["domain"], json!(["www.apple.com"]));
         let ip = "payload:\n  - '10.0.0.0/8'\n  - '2001:db8::/32'\n";
         let c = convert_rules("https://x/lan.yaml", RuleFormat::Auto, ip.as_bytes()).unwrap();
@@ -2163,7 +2426,11 @@ custom_proxy_group=🎯 全球直连`select`[]DIRECT`[]🚀 节点选择
 custom_proxy_group=🛑 广告拦截`select`[]REJECT`[]DIRECT
 custom_proxy_group=📲 电报消息`select`[]🚀 节点选择`[]DIRECT
 "#;
-        let sets = parse_acl_ini(ini, "https://g/geosite-{name}.srs", "https://g/geoip-{name}.srs");
+        let sets = parse_acl_ini(
+            ini,
+            "https://g/geosite-{name}.srs",
+            "https://g/geoip-{name}.srs",
+        );
         assert_eq!(sets.len(), 4);
         assert_eq!(sets[0].target, "direct");
         assert_eq!(sets[0].name, "🎯 全球直连 · LocalAreaNetwork");
@@ -2192,7 +2459,13 @@ custom_proxy_group=🛑 拦截链`select`[]🛑 广告拦截
 custom_proxy_group=🔁 成环`select`[]🔁 成环
 "#;
         let sets = parse_acl_ini(ini, "g{name}", "i{name}");
-        let target = |name: &str| sets.iter().find(|s| s.group == name).unwrap().target.as_str();
+        let target = |name: &str| {
+            sets.iter()
+                .find(|s| s.group == name)
+                .unwrap()
+                .target
+                .as_str()
+        };
         assert_eq!(target("📺 哔哩哔哩"), "direct");
         assert_eq!(target("📹 油管视频"), "proxy");
         assert_eq!(target("🛑 拦截链"), "reject");
@@ -2202,11 +2475,23 @@ custom_proxy_group=🔁 成环`select`[]🔁 成环
 
     #[test]
     fn base_domains() {
-        assert_eq!(base_domain("www.bilibili.com").as_deref(), Some("bilibili.com"));
-        assert_eq!(base_domain("d1--cn-gotcha04.bilivideo.com").as_deref(), Some("bilivideo.com"));
+        assert_eq!(
+            base_domain("www.bilibili.com").as_deref(),
+            Some("bilibili.com")
+        );
+        assert_eq!(
+            base_domain("d1--cn-gotcha04.bilivideo.com").as_deref(),
+            Some("bilivideo.com")
+        );
         assert_eq!(base_domain("www.bbc.co.uk").as_deref(), Some("bbc.co.uk"));
-        assert_eq!(base_domain("a.b.example.com.cn").as_deref(), Some("example.com.cn"));
-        assert_eq!(base_domain("WWW.Example.ORG.").as_deref(), Some("example.org"));
+        assert_eq!(
+            base_domain("a.b.example.com.cn").as_deref(),
+            Some("example.com.cn")
+        );
+        assert_eq!(
+            base_domain("WWW.Example.ORG.").as_deref(),
+            Some("example.org")
+        );
         assert_eq!(base_domain("example.co").as_deref(), Some("example.co"));
         assert_eq!(base_domain("1.2.3.4"), None);
         assert_eq!(base_domain("2001:db8::1"), None);
@@ -2218,14 +2503,23 @@ custom_proxy_group=🔁 成环`select`[]🔁 成环
         let text = "# mine\nDOMAIN-SUFFIX,a.com,proxy\n";
         // New rules go last and keep what is there.
         let added = merge_custom_rule(text, "DOMAIN,b.com,direct").unwrap();
-        assert_eq!(added, "# mine\nDOMAIN-SUFFIX,a.com,proxy\nDOMAIN,b.com,direct\n");
+        assert_eq!(
+            added,
+            "# mine\nDOMAIN-SUFFIX,a.com,proxy\nDOMAIN,b.com,direct\n"
+        );
         // The same match with a new target replaces it in place.
         let changed = merge_custom_rule(&added, "domain-suffix,A.com,reject").unwrap();
-        assert_eq!(changed, "# mine\ndomain-suffix,A.com,reject\nDOMAIN,b.com,direct\n");
+        assert_eq!(
+            changed,
+            "# mine\ndomain-suffix,A.com,reject\nDOMAIN,b.com,direct\n"
+        );
         // Already there: nothing to do.
         assert_eq!(merge_custom_rule(text, "domain-suffix,a.com,PROXY"), None);
         // Works from empty, and comments never match.
-        assert_eq!(merge_custom_rule("", "DOMAIN,c.com,direct").unwrap(), "DOMAIN,c.com,direct\n");
+        assert_eq!(
+            merge_custom_rule("", "DOMAIN,c.com,direct").unwrap(),
+            "DOMAIN,c.com,direct\n"
+        );
         assert!(merge_custom_rule("#DOMAIN,c.com,direct", "DOMAIN,c.com,direct").is_some());
         // Re-adding a disabled rule re-enables it in place.
         let dis = "#!disabled DOMAIN-SUFFIX,a.com,direct\nDOMAIN,b.com,proxy\n";
@@ -2265,22 +2559,50 @@ custom_proxy_group=🔁 成环`select`[]🔁 成环
 
     #[test]
     fn normalize_and_match_rules() {
-        assert_eq!(normalize_custom_value(CustomRuleKind::DomainSuffix, "https://chat.openai.com/c/123"), "openai.com");
-        assert_eq!(normalize_custom_value(CustomRuleKind::Domain, "https://api.openai.com:443/v1"), "api.openai.com");
-        assert_eq!(normalize_custom_value(CustomRuleKind::IpCidr, "1.1.1.1"), "1.1.1.1/32");
-        assert_eq!(normalize_custom_value(CustomRuleKind::ProcessName, r"C:\Games\Steam\steam.exe"), "steam.exe");
-        assert_eq!(normalize_custom_value(CustomRuleKind::ProcessName, "/Applications/Telegram.app"), "Telegram");
+        assert_eq!(
+            normalize_custom_value(
+                CustomRuleKind::DomainSuffix,
+                "https://chat.openai.com/c/123"
+            ),
+            "openai.com"
+        );
+        assert_eq!(
+            normalize_custom_value(CustomRuleKind::Domain, "https://api.openai.com:443/v1"),
+            "api.openai.com"
+        );
+        assert_eq!(
+            normalize_custom_value(CustomRuleKind::IpCidr, "1.1.1.1"),
+            "1.1.1.1/32"
+        );
+        assert_eq!(
+            normalize_custom_value(CustomRuleKind::ProcessName, r"C:\Games\Steam\steam.exe"),
+            "steam.exe"
+        );
+        assert_eq!(
+            normalize_custom_value(CustomRuleKind::ProcessName, "/Applications/Telegram.app"),
+            "Telegram"
+        );
 
         let mut s = crate::model::Settings::default();
         s.custom_rules = "DOMAIN-SUFFIX,example.com,direct\nPROCESS-NAME,steam.exe,proxy\n".into();
-        let providers = [service_preset("ai").unwrap().to_provider(&s.geosite_url, Some(true))];
+        let providers = [service_preset("ai")
+            .unwrap()
+            .to_provider(&s.geosite_url, Some(true))];
         let dir = std::env::temp_dir();
 
         let m1 = match_rule_query("192.168.1.5", &s, &[], &providers, &dir, |_| false).unwrap();
         assert_eq!(m1.layer, RuleMatchLayer::PrivateIp);
         assert_eq!(m1.target, "direct");
 
-        let m2 = match_rule_query("https://sub.example.com/page", &s, &[], &providers, &dir, |_| false).unwrap();
+        let m2 = match_rule_query(
+            "https://sub.example.com/page",
+            &s,
+            &[],
+            &providers,
+            &dir,
+            |_| false,
+        )
+        .unwrap();
         assert!(matches!(m2.layer, RuleMatchLayer::CustomRule { .. }));
         assert_eq!(m2.target, "direct");
 
@@ -2294,7 +2616,8 @@ custom_proxy_group=🔁 成环`select`[]🔁 成环
 
         s.bypass_cn = false;
         s.final_direct = true;
-        let m5 = match_rule_query("unknown-site.org", &s, &[], &providers, &dir, |_| false).unwrap();
+        let m5 =
+            match_rule_query("unknown-site.org", &s, &[], &providers, &dir, |_| false).unwrap();
         assert_eq!(m5.layer, RuleMatchLayer::Fallback);
         assert_eq!(m5.target, "direct");
     }
@@ -2302,9 +2625,12 @@ custom_proxy_group=🔁 成环`select`[]🔁 成环
     #[test]
     fn custom_rule_groups_text_and_match() {
         let mut text = "DOMAIN-SUFFIX,top.example,direct\n".to_string();
-        text = add_custom_rule_in_group(&text, "DOMAIN-SUFFIX,openai.com,My AI", Some("My AI")).unwrap();
-        text = add_custom_rule_in_group(&text, "DOMAIN-SUFFIX,claude.ai,My AI", Some("My AI")).unwrap();
-        text = add_custom_rule_in_group(&text, "DOMAIN-SUFFIX,jira.local,Work", Some("Work")).unwrap();
+        text = add_custom_rule_in_group(&text, "DOMAIN-SUFFIX,openai.com,My AI", Some("My AI"))
+            .unwrap();
+        text = add_custom_rule_in_group(&text, "DOMAIN-SUFFIX,claude.ai,My AI", Some("My AI"))
+            .unwrap();
+        text =
+            add_custom_rule_in_group(&text, "DOMAIN-SUFFIX,jira.local,Work", Some("Work")).unwrap();
 
         let parsed = parse_custom_rule_list(&text);
         assert_eq!(parsed.len(), 4);
@@ -2320,15 +2646,21 @@ custom_proxy_group=🔁 成环`select`[]🔁 成环
         assert_eq!(parsed2[1].group, None);
 
         // Move claude.ai from My AI to Work (updating its target).
-        let claude_line = parsed2.iter().find(|r| r.value == "claude.ai").unwrap().line_index;
-        let moved = move_custom_rule_to_group(&merged, claude_line, Some("Work"), Some("direct")).unwrap();
+        let claude_line = parsed2
+            .iter()
+            .find(|r| r.value == "claude.ai")
+            .unwrap()
+            .line_index;
+        let moved =
+            move_custom_rule_to_group(&merged, claude_line, Some("Work"), Some("direct")).unwrap();
         let parsed3 = parse_custom_rule_list(&moved);
         let claude = parsed3.iter().find(|r| r.value == "claude.ai").unwrap();
         assert_eq!(claude.group.as_deref(), Some("Work"));
         assert_eq!(claude.target, "direct");
 
         // Rename group My AI -> AI Tools.
-        let renamed = rename_custom_rule_group_in_text(&moved, "My AI", "AI Tools", Some("AI Tools"));
+        let renamed =
+            rename_custom_rule_group_in_text(&moved, "My AI", "AI Tools", Some("AI Tools"));
         let parsed4 = parse_custom_rule_list(&renamed);
         let oai = parsed4.iter().find(|r| r.value == "openai.com").unwrap();
         assert_eq!(oai.group.as_deref(), Some("AI Tools"));
@@ -2357,12 +2689,23 @@ custom_proxy_group=🔁 成环`select`[]🔁 成环
         s.custom_rules = renamed.clone();
         s.bypass_cn = false;
         let dir = std::env::temp_dir();
-        let m_override = match_rule_query("override.openai.com", &s, &groups, &[], &dir, |_| false).unwrap();
-        assert!(matches!(m_override.layer, RuleMatchLayer::CustomRule { .. }));
+        let m_override =
+            match_rule_query("override.openai.com", &s, &groups, &[], &dir, |_| false).unwrap();
+        assert!(matches!(
+            m_override.layer,
+            RuleMatchLayer::CustomRule { .. }
+        ));
         assert_eq!(m_override.target, "direct");
 
-        let m_group = match_rule_query("api.openai.com", &s, &groups, &[], &dir, |_| false).unwrap();
-        assert_eq!(m_group.layer, RuleMatchLayer::CustomGroup { id: "g1".into(), name: "AI Tools".into() });
+        let m_group =
+            match_rule_query("api.openai.com", &s, &groups, &[], &dir, |_| false).unwrap();
+        assert_eq!(
+            m_group.layer,
+            RuleMatchLayer::CustomGroup {
+                id: "g1".into(),
+                name: "AI Tools".into()
+            }
+        );
         assert_eq!(m_group.target, "AI Tools");
 
         // Disabled group is skipped -> falls through to fallback.
@@ -2373,7 +2716,14 @@ custom_proxy_group=🔁 成环`select`[]🔁 成环
         let ungrouped = ungroup_custom_rule_group_in_text(&renamed, "Work", Some("direct"));
         let parsed5 = parse_custom_rule_list(&ungrouped);
         assert_eq!(parsed5.len(), 5);
-        assert!(parsed5.iter().find(|r| r.value == "jira.local").unwrap().group.is_none());
+        assert!(
+            parsed5
+                .iter()
+                .find(|r| r.value == "jira.local")
+                .unwrap()
+                .group
+                .is_none()
+        );
     }
 
     #[test]
@@ -2388,9 +2738,15 @@ custom_proxy_group=🔁 成环`select`[]🔁 成环
         // In Rule mode, anti-cheat subdomain & booster process beat broad custom rules.
         let m_ac = match_rule_query("api.anticheat.ea.com", &s, &[], &[], &dir, |_| false).unwrap();
         assert_eq!(m_ac.target, "direct");
-        assert_eq!(m_ac.layer, RuleMatchLayer::BuiltIn { name: "Game direct".into() });
+        assert_eq!(
+            m_ac.layer,
+            RuleMatchLayer::BuiltIn {
+                name: "Game direct".into()
+            }
+        );
 
-        let m_proc = match_rule_query("EAAntiCheat.GameService.exe", &s, &[], &[], &dir, |_| false).unwrap();
+        let m_proc =
+            match_rule_query("EAAntiCheat.GameService.exe", &s, &[], &[], &dir, |_| false).unwrap();
         assert_eq!(m_proc.target, "direct");
 
         let m_extra = match_rule_query("r5apex_dx12.exe", &s, &[], &[], &dir, |_| false).unwrap();

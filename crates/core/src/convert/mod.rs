@@ -136,7 +136,12 @@ fn parse_singbox(v: &Value) -> Result<ParseResult, String> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .chain(v.get("endpoints").and_then(Value::as_array).into_iter().flatten());
+        .chain(
+            v.get("endpoints")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
     for item in items {
         let ty = item.get("type").and_then(Value::as_str).unwrap_or("");
         let tag = item
@@ -148,7 +153,9 @@ fn parse_singbox(v: &Value) -> Result<ParseResult, String> {
             continue;
         }
         if item.get("detour").is_some() {
-            skipped.push(format!("{tag}: chained outbounds (detour) are not imported"));
+            skipped.push(format!(
+                "{tag}: chained outbounds (detour) are not imported"
+            ));
             continue;
         }
         let mut out = item.clone();
@@ -161,8 +168,12 @@ fn parse_singbox(v: &Value) -> Result<ParseResult, String> {
         let (server, port) = if ty == "wireguard" {
             let peer = obj.get("peers").and_then(|p| p.get(0));
             (
-                peer.and_then(|p| p.get("address")).and_then(Value::as_str).unwrap_or(""),
-                peer.and_then(|p| p.get("port")).and_then(Value::as_u64).unwrap_or(0),
+                peer.and_then(|p| p.get("address"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                peer.and_then(|p| p.get("port"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
             )
         } else {
             (
@@ -171,7 +182,11 @@ fn parse_singbox(v: &Value) -> Result<ParseResult, String> {
             )
         };
         nodes.push(Node {
-            name: if tag.is_empty() { format!("{server}:{port}") } else { tag },
+            name: if tag.is_empty() {
+                format!("{server}:{port}")
+            } else {
+                tag
+            },
             protocol: ty.to_string(),
             server: server.to_string(),
             port: port as u16,
@@ -237,7 +252,8 @@ mod tests {
 
     #[test]
     fn detects_base64_links() {
-        let links = "trojan://pw@a.com:443#A\nss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@1.2.3.4:8388#B\nssr://xyz\n";
+        let links =
+            "trojan://pw@a.com:443#A\nss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@1.2.3.4:8388#B\nssr://xyz\n";
         let encoded = util::b64_encode(links);
         let r = parse_subscription(&encoded).unwrap();
         assert_eq!(r.format, SourceFormat::ShareLinks);
@@ -264,7 +280,10 @@ mod tests {
 
     #[test]
     fn filters() {
-        let r = parse_subscription("trojan://a@a.com:1#HK 01\ntrojan://a@a.com:1#US 01\ntrojan://a@a.com:1#剩余流量").unwrap();
+        let r = parse_subscription(
+            "trojan://a@a.com:1#HK 01\ntrojan://a@a.com:1#US 01\ntrojan://a@a.com:1#剩余流量",
+        )
+        .unwrap();
         let kept = filter_nodes(r.nodes, "hk|us", "").unwrap();
         assert_eq!(kept.len(), 2);
         let kept = filter_nodes(kept, "", "^us").unwrap();

@@ -18,16 +18,18 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::clash_api::{ClashApi, Traffic};
-use crate::config::{BuildInput, BuiltConfig, CoreVersion, NodeGroup, RuleSetSpec, build_config, rule_set_file};
+use crate::config::{
+    BuildInput, BuiltConfig, CoreVersion, NodeGroup, RuleSetSpec, build_config, rule_set_file,
+};
 use crate::convert::{filter_nodes, parse_subscription};
 use crate::core_download::{self, Release};
 use crate::fetch::{self, Route};
 use crate::geo;
 use crate::model::*;
 use crate::process::{self, LogLevel, LogLine};
-use crate::store::{APP_NAME, Paths, Store};
 use crate::rules::{self, CustomRuleGroup, RuleProvider};
 use crate::speed;
+use crate::store::{APP_NAME, Paths, Store};
 use crate::sys;
 use crate::update;
 
@@ -42,7 +44,11 @@ const EXIT_REUSE: Duration = Duration::from_secs(6 * 3600);
 /// The node traffic leaves through: Proxy's choice, followed through any
 /// groups. `None` for direct, reject or an unresolved group.
 fn current_node(groups: &[ProxyGroup]) -> Option<String> {
-    let mut now = groups.iter().find(|g| g.name == crate::config::TAG_PROXY)?.now.clone();
+    let mut now = groups
+        .iter()
+        .find(|g| g.name == crate::config::TAG_PROXY)?
+        .now
+        .clone();
     for _ in 0..8 {
         match groups.iter().find(|g| g.name == now) {
             Some(g) if !g.now.is_empty() => now = g.now.clone(),
@@ -54,7 +60,8 @@ fn current_node(groups: &[ProxyGroup]) -> Option<String> {
     if groups.iter().any(|g| g.name == now) {
         return None;
     }
-    let builtin = now.is_empty() || now == crate::config::TAG_DIRECT || now == "block" || now == "reject";
+    let builtin =
+        now.is_empty() || now == crate::config::TAG_DIRECT || now == "block" || now == "reject";
     (!builtin).then_some(now)
 }
 
@@ -156,7 +163,10 @@ pub struct Msg {
 
 impl Msg {
     pub fn new(key: &'static str) -> Self {
-        Self { key, args: Vec::new() }
+        Self {
+            key,
+            args: Vec::new(),
+        }
     }
 
     pub fn arg(mut self, a: impl ToString) -> Self {
@@ -210,7 +220,12 @@ pub struct ResetScope {
 }
 
 impl ResetScope {
-    pub const ALL: ResetScope = ResetScope { settings: true, subscriptions: true, rule_sets: true, caches: true };
+    pub const ALL: ResetScope = ResetScope {
+        settings: true,
+        subscriptions: true,
+        rule_sets: true,
+        caches: true,
+    };
 
     pub fn is_empty(&self) -> bool {
         !(self.settings || self.subscriptions || self.rule_sets || self.caches)
@@ -323,7 +338,12 @@ impl ProbePool {
             self.sem.close();
             return None;
         };
-        Some(ProbeLease { slot, _permit: permit, sem: self.sem.clone(), free: self.free.clone() })
+        Some(ProbeLease {
+            slot,
+            _permit: permit,
+            sem: self.sem.clone(),
+            free: self.free.clone(),
+        })
     }
 }
 
@@ -391,7 +411,10 @@ impl Engine {
         Self::with_paths(rt, Paths::detect())
     }
 
-    pub fn with_paths(rt: Handle, paths: Paths) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Event>)> {
+    pub fn with_paths(
+        rt: Handle,
+        paths: Paths,
+    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Event>)> {
         Self::build(rt, paths, None)
     }
 
@@ -422,20 +445,35 @@ impl Engine {
         }
         if settings.clash_api_secret.is_empty() {
             settings.clash_api_secret = random_secret();
-            if !store.protected(&store.paths.settings_file()) { store.save_settings(&settings)?; }
+            if !store.protected(&store.paths.settings_file()) {
+                store.save_settings(&settings)?;
+            }
         }
         if settings.probe_port == 0 {
             // Any free port, kept from then on so the config stays stable.
-            if let Ok(port) = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()) {
+            if let Ok(port) = std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|l| l.local_addr())
+                .map(|a| a.port())
+            {
                 settings.probe_port = port;
-                if !store.protected(&store.paths.settings_file()) { store.save_settings(&settings)?; }
+                if !store.protected(&store.paths.settings_file()) {
+                    store.save_settings(&settings)?;
+                }
             }
         }
         let subs = store.load_subscriptions();
-        let nodes = subs.iter().filter_map(|sub| {
-            store.subscription_nodes(sub).ok().map(|nodes| (sub.id.clone(), nodes))
-        }).collect();
-        if store.recovery_messages().is_empty() { store.collect_generations(&subs); }
+        let nodes = subs
+            .iter()
+            .filter_map(|sub| {
+                store
+                    .subscription_nodes(sub)
+                    .ok()
+                    .map(|nodes| (sub.id.clone(), nodes))
+            })
+            .collect();
+        if store.recovery_messages().is_empty() {
+            store.collect_generations(&subs);
+        }
         let providers = store.load_rule_providers();
         let custom_groups = store.load_custom_rule_groups();
         let (tx, rx) = mpsc::unbounded_channel();
@@ -485,14 +523,21 @@ impl Engine {
             reload_ticket: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             active: AtomicU64::new(0),
-            job: if host.is_none() { sys::KillOnCloseJob::new() } else { None },
+            job: if host.is_none() {
+                sys::KillOnCloseJob::new()
+            } else {
+                None
+            },
             host,
             host_exit: Mutex::new(None),
             wake_scheduler: Notify::new(),
             wake_auto: Notify::new(),
         });
         for message in engine.recovery_messages() {
-            engine.notice(NoticeKind::Error, Msg::new("notice.storage_recovery").arg(message));
+            engine.notice(
+                NoticeKind::Error,
+                Msg::new("notice.storage_recovery").arg(message),
+            );
         }
         Ok((engine, rx))
     }
@@ -522,7 +567,11 @@ impl Engine {
         })
     }
 
-    pub fn subscriptions_read_only(&self) -> bool { self.store.require_write(&self.store.paths.subs_file()).is_err() }
+    pub fn subscriptions_read_only(&self) -> bool {
+        self.store
+            .require_write(&self.store.paths.subs_file())
+            .is_err()
+    }
 
     pub fn subscription_body(&self, id: &str) -> Result<Option<String>> {
         let _writer = self.subscription_writer();
@@ -534,7 +583,9 @@ impl Engine {
         self.store.check_subscription(sub).is_err()
     }
 
-    pub fn recovery_messages(&self) -> Vec<String> { self.store.recovery_messages() }
+    pub fn recovery_messages(&self) -> Vec<String> {
+        self.store.recovery_messages()
+    }
 
     fn emit(&self, e: Event) {
         let _ = self.tx.send(e);
@@ -558,7 +609,13 @@ impl Engine {
 
     /// The subscriptions, without the Local nodes group.
     pub fn subscriptions(&self) -> Vec<Subscription> {
-        self.with(|s| s.subs.iter().filter(|x| !x.is_local_nodes()).cloned().collect())
+        self.with(|s| {
+            s.subs
+                .iter()
+                .filter(|x| !x.is_local_nodes())
+                .cloned()
+                .collect()
+        })
     }
 
     /// The Local nodes group, once a node was added.
@@ -651,7 +708,9 @@ impl Engine {
         if !core.is_file() {
             bail!("{CORE_MISSING}");
         }
-        let result = tokio::task::spawn_blocking(move || sys::grant_tun_privilege_sudo(&core, &password)).await?;
+        let result =
+            tokio::task::spawn_blocking(move || sys::grant_tun_privilege_sudo(&core, &password))
+                .await?;
         self.granted(result)
     }
 
@@ -665,9 +724,10 @@ impl Engine {
         match &result {
             Ok(()) => self.log_app(LogLevel::Info, "granted TUN permission to the core"),
             // Not a failure yet: the app asks for the password next.
-            Err(e) if e.to_string() == sys::NEEDS_PASSWORD => {
-                self.log_app(LogLevel::Info, "no polkit agent answered; asking for the password for sudo")
-            }
+            Err(e) if e.to_string() == sys::NEEDS_PASSWORD => self.log_app(
+                LogLevel::Info,
+                "no polkit agent answered; asking for the password for sudo",
+            ),
             Err(e) => self.log_app(LogLevel::Warn, format!("TUN permission: {e:#}")),
         }
         result
@@ -802,19 +862,25 @@ impl Engine {
             this.refresh_core_version().await;
 
             let had_nodes = this.total_nodes() > 0;
-            let autostart = s.auto_start_core && this.host.as_ref().is_none_or(|h| h.can_autostart());
+            let autostart =
+                s.auto_start_core && this.host.as_ref().is_none_or(|h| h.can_autostart());
             if autostart && had_nodes && this.core_installed() {
                 let _ = this.start_async().await;
             }
             let ids: Vec<String> = this.with(|st| {
                 st.subs
                     .iter()
-                    .filter(|x| x.enabled && x.is_remote() && (x.update_on_start || x.last_update.is_none()))
+                    .filter(|x| {
+                        x.enabled && x.is_remote() && (x.update_on_start || x.last_update.is_none())
+                    })
                     .map(|x| x.id.clone())
                     .collect()
             });
             if !ids.is_empty() {
-                this.log_app(LogLevel::Info, format!("updating {} subscription(s) on startup", ids.len()));
+                this.log_app(
+                    LogLevel::Info,
+                    format!("updating {} subscription(s) on startup", ids.len()),
+                );
                 this.update_many(ids, true).await;
             }
             if autostart
@@ -836,12 +902,20 @@ impl Engine {
     /// Desktop: what a crashed session left behind.
     fn clean_up_after_crash(&self) {
         // A core from a crashed session would hold the ports; stop it.
-        if let Some(pid) = std::fs::read_to_string(self.pid_file()).ok().and_then(|p| p.trim().parse().ok()) {
+        if let Some(pid) = std::fs::read_to_string(self.pid_file())
+            .ok()
+            .and_then(|p| p.trim().parse().ok())
+        {
             sys::kill_stale_core(pid);
             let _ = std::fs::remove_file(self.pid_file());
         }
-        if let Err(err) = core_download::transaction::recover(&self.paths().core_dir, |old| self.restore_core_selection(old)) {
-            self.log_app(LogLevel::Error, format!("could not recover previous core: {err:#}"));
+        if let Err(err) = core_download::transaction::recover(&self.paths().core_dir, |old| {
+            self.restore_core_selection(old)
+        }) {
+            self.log_app(
+                LogLevel::Error,
+                format!("could not recover previous core: {err:#}"),
+            );
         }
         // A marker means we set the system proxy and did not get to restore it
         // (crash or power loss). Only then is it safe to clear it.
@@ -881,8 +955,18 @@ impl Engine {
         self.shutdown_blocking();
         let paths = &self.store.paths;
         let remove = |path: PathBuf| {
-            let result = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-            if let Err(e) = result.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+            let result = if path.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            if let Err(e) = result.or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            }) {
                 log::warn!("reset: could not remove {}: {e}", path.display());
             }
         };
@@ -963,7 +1047,11 @@ impl Engine {
         self.start_with_core(slot, None).await
     }
 
-    async fn start_with_core(self: &Arc<Self>, slot: &mut Option<Running>, candidate: Option<(&Path, CoreVersion)>) -> Result<()> {
+    async fn start_with_core(
+        self: &Arc<Self>,
+        slot: &mut Option<Running>,
+        candidate: Option<(&Path, CoreVersion)>,
+    ) -> Result<()> {
         if slot.is_some() {
             return Ok(());
         }
@@ -981,7 +1069,11 @@ impl Engine {
         }
     }
 
-    async fn launch(self: &Arc<Self>, slot: &mut Option<Running>, candidate: Option<(&Path, CoreVersion)>) -> Result<()> {
+    async fn launch(
+        self: &Arc<Self>,
+        slot: &mut Option<Running>,
+        candidate: Option<(&Path, CoreVersion)>,
+    ) -> Result<()> {
         let settings = self.settings();
         let (version, built, generation) = match self.host.clone() {
             Some(host) => {
@@ -1004,11 +1096,16 @@ impl Engine {
                     return Err(e);
                 }
                 let (generation, kill_rx) = self.next_run(slot);
-                self.rt.spawn(self.clone().watch_hosted(host, exit_rx, kill_rx, generation));
+                self.rt.spawn(
+                    self.clone()
+                        .watch_hosted(host, exit_rx, kill_rx, generation),
+                );
                 (version, built, generation)
             }
             None => {
-                let core = candidate.map(|(path, _)| path.to_owned()).unwrap_or_else(|| self.core_path());
+                let core = candidate
+                    .map(|(path, _)| path.to_owned())
+                    .unwrap_or_else(|| self.core_path());
                 if !core.is_file() {
                     bail!("{CORE_MISSING}");
                 }
@@ -1030,7 +1127,8 @@ impl Engine {
                         CoreVersion::MIN_SUPPORTED
                     );
                 }
-                if settings.tun_enabled && !(sys::is_elevated() || sys::core_tun_privileged(&core)) {
+                if settings.tun_enabled && !(sys::is_elevated() || sys::core_tun_privileged(&core))
+                {
                     bail!(TUN_NEEDS_ADMIN);
                 }
                 let built = self.prepare_config(&settings, version).await?;
@@ -1051,8 +1149,14 @@ impl Engine {
                 // Errors from an earlier run must not explain this one.
                 self.with(|s| s.last_error = None);
                 for pipe in [
-                    child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-                    child.stderr.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+                    child
+                        .stdout
+                        .take()
+                        .map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+                    child
+                        .stderr
+                        .take()
+                        .map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
                 ]
                 .into_iter()
                 .flatten()
@@ -1077,7 +1181,8 @@ impl Engine {
                     return Err(e);
                 }
                 let (generation, kill_rx) = self.next_run(slot);
-                self.rt.spawn(self.clone().watch(child, kill_rx, generation));
+                self.rt
+                    .spawn(self.clone().watch(child, kill_rx, generation));
                 (version, built, generation)
             }
         };
@@ -1097,7 +1202,11 @@ impl Engine {
             self.spawn_core_logs(generation);
         }
         self.wake_auto.notify_one();
-        self.spawn_rule_set_maintenance(generation, built.rule_sets, !built.missing_rule_sets.is_empty());
+        self.spawn_rule_set_maintenance(
+            generation,
+            built.rule_sets,
+            !built.missing_rule_sets.is_empty(),
+        );
         let _ = self.refresh_proxies_async().await;
         // Exit checks go through the core, so they run once it is up.
         self.refresh_countries();
@@ -1105,18 +1214,31 @@ impl Engine {
     }
 
     /// Renders the configuration (fetching missing rule-sets first) and writes it to disk.
-    async fn prepare_config(&self, settings: &Settings, version: CoreVersion) -> Result<BuiltConfig> {
+    async fn prepare_config(
+        &self,
+        settings: &Settings,
+        version: CoreVersion,
+    ) -> Result<BuiltConfig> {
         let mut built = self.render_config(settings, version);
         if !built.missing_rule_sets.is_empty() {
-            let n = self.download_rule_sets(&built.missing_rule_sets, &[Route::Direct]).await;
+            let n = self
+                .download_rule_sets(&built.missing_rule_sets, &[Route::Direct])
+                .await;
             if n > 0 {
                 built = self.render_config(settings, version);
             }
             if !built.missing_rule_sets.is_empty() {
-                let tags: Vec<&str> = built.missing_rule_sets.iter().map(|r| r.tag.as_str()).collect();
+                let tags: Vec<&str> = built
+                    .missing_rule_sets
+                    .iter()
+                    .map(|r| r.tag.as_str())
+                    .collect();
                 self.log_app(
                     LogLevel::Warn,
-                    format!("starting without rule-sets {} (will retry through the proxy)", tags.join(", ")),
+                    format!(
+                        "starting without rule-sets {} (will retry through the proxy)",
+                        tags.join(", ")
+                    ),
                 );
             }
         }
@@ -1125,7 +1247,12 @@ impl Engine {
         }
         let unsupported = self.with(|s| s.meta.unsupported);
         if unsupported > 0 {
-            self.log_app(LogLevel::Warn, format!("left out {unsupported} node(s) whose protocol this core build does not include"));
+            self.log_app(
+                LogLevel::Warn,
+                format!(
+                    "left out {unsupported} node(s) whose protocol this core build does not include"
+                ),
+            );
         }
         let cfg_path = self.store.paths.config_file();
         crate::store::write_atomic(&cfg_path, &serde_json::to_vec_pretty(&built.config)?)?;
@@ -1145,17 +1272,26 @@ impl Engine {
                 return Ok(());
             }
             if Instant::now() > deadline {
-                bail!("sing-box did not become ready in time. {}", self.last_core_error());
+                bail!(
+                    "sing-box did not become ready in time. {}",
+                    self.last_core_error()
+                );
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
     }
 
     /// Records a newly running core in `slot`: its generation and stop channel.
-    fn next_run(&self, slot: &mut Option<Running>) -> (u64, oneshot::Receiver<oneshot::Sender<()>>) {
+    fn next_run(
+        &self,
+        slot: &mut Option<Running>,
+    ) -> (u64, oneshot::Receiver<oneshot::Sender<()>>) {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let (kill_tx, kill_rx) = oneshot::channel();
-        *slot = Some(Running { kill: kill_tx, generation });
+        *slot = Some(Running {
+            kill: kill_tx,
+            generation,
+        });
         self.active.store(generation, Ordering::SeqCst);
         (generation, kill_rx)
     }
@@ -1184,13 +1320,24 @@ impl Engine {
                         spec.url.clone()
                     };
                     for route in routes {
-                        let Ok(client) = fetch::client(route, Duration::from_secs(20), "BoxPilot") else {
+                        let Ok(client) = fetch::client(route, Duration::from_secs(20), "BoxPilot")
+                        else {
                             continue;
                         };
-                        let resp = match client.get(&url).send().await.and_then(|r| r.error_for_status()) {
+                        let resp = match client
+                            .get(&url)
+                            .send()
+                            .await
+                            .and_then(|r| r.error_for_status())
+                        {
                             Ok(r) => r,
                             Err(e) => {
-                                log::warn!("rule-set {} via {}: {}", spec.tag, route.label(), e.without_url());
+                                log::warn!(
+                                    "rule-set {} via {}: {}",
+                                    spec.tag,
+                                    route.label(),
+                                    e.without_url()
+                                );
                                 continue;
                             }
                         };
@@ -1220,7 +1367,12 @@ impl Engine {
     /// While the core runs: fetch rule-sets that were missing at start (through the
     /// proxy, then reload) and refresh cached ones older than three days. sing-box
     /// reloads local rule-set files by itself when they change.
-    fn spawn_rule_set_maintenance(self: &Arc<Self>, generation: u64, wanted: Vec<RuleSetSpec>, had_missing: bool) {
+    fn spawn_rule_set_maintenance(
+        self: &Arc<Self>,
+        generation: u64,
+        wanted: Vec<RuleSetSpec>,
+        had_missing: bool,
+    ) {
         let this = self.clone();
         self.rt.spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1320,7 +1472,10 @@ impl Engine {
         self.clear_sysproxy();
         self.restore_dns();
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let msg = format!("sing-box exited unexpectedly ({code}). {}", self.last_core_error());
+        let msg = format!(
+            "sing-box exited unexpectedly ({code}). {}",
+            self.last_core_error()
+        );
         self.log_app(LogLevel::Error, &msg);
         self.set_status(CoreStatus::Failed(msg.clone()));
         self.notice(NoticeKind::Error, Msg::new("notice.core_exited").arg(msg));
@@ -1425,7 +1580,8 @@ impl Engine {
                         }
                         this.push_core_line(LogLine::app(level, msg));
                         // A changed level or recording switch takes effect on the next stream.
-                        this.settings().record_logs == s.record_logs && this.settings().log_level == s.log_level
+                        this.settings().record_logs == s.record_logs
+                            && this.settings().log_level == s.log_level
                     })
                     .await;
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1437,7 +1593,10 @@ impl Engine {
         // An embedded core always runs as the platform's VPN.
         let mobile;
         let settings = if self.host.is_some() {
-            mobile = Settings { tun_enabled: true, ..settings.clone() };
+            mobile = Settings {
+                tun_enabled: true,
+                ..settings.clone()
+            };
             &mobile
         } else {
             settings
@@ -1450,7 +1609,11 @@ impl Engine {
                     .nodes
                     .iter()
                     .map(|(id, nodes)| {
-                        let kept: Vec<Node> = nodes.iter().filter(|n| host.supports(&n.protocol)).cloned().collect();
+                        let kept: Vec<Node> = nodes
+                            .iter()
+                            .filter(|n| host.supports(&n.protocol))
+                            .cloned()
+                            .collect();
                         skipped += nodes.len() - kept.len();
                         (id.as_str(), kept)
                     })
@@ -1462,9 +1625,16 @@ impl Engine {
                 .iter()
                 .filter(|s| s.enabled)
                 .map(|s| NodeGroup {
-                    name: if s.name.is_empty() { "Subscription" } else { &s.name },
+                    name: if s.name.is_empty() {
+                        "Subscription"
+                    } else {
+                        &s.name
+                    },
                     nodes: match &self.host {
-                        Some(_) => supported.get(s.id.as_str()).map(Vec::as_slice).unwrap_or(&[]),
+                        Some(_) => supported
+                            .get(s.id.as_str())
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]),
                         None => st.nodes.get(&s.id).map(Vec::as_slice).unwrap_or(&[]),
                     },
                 })
@@ -1492,8 +1662,16 @@ impl Engine {
         };
         let mut meta = BuildMeta {
             unsupported: skipped,
-            rule_groups: built.provider_groups.iter().map(|(id, tag)| (tag.clone(), id.clone())).collect(),
-            custom_rule_groups: built.custom_rule_groups.iter().map(|(id, tag)| (tag.clone(), id.clone())).collect(),
+            rule_groups: built
+                .provider_groups
+                .iter()
+                .map(|(id, tag)| (tag.clone(), id.clone()))
+                .collect(),
+            custom_rule_groups: built
+                .custom_rule_groups
+                .iter()
+                .map(|(id, tag)| (tag.clone(), id.clone()))
+                .collect(),
             ..BuildMeta::default()
         };
         for ob in built
@@ -1502,7 +1680,14 @@ impl Engine {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .chain(built.config.get("endpoints").and_then(Value::as_array).into_iter().flatten())
+            .chain(
+                built
+                    .config
+                    .get("endpoints")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            )
         {
             let tag = ob["tag"].as_str().unwrap_or_default().to_string();
             let ty = ob["type"].as_str().unwrap_or_default().to_string();
@@ -1518,7 +1703,11 @@ impl Engine {
     /// The configuration that would be used right now (for "export config").
     pub fn preview_config(&self) -> Value {
         let settings = self.settings();
-        let version = self.core_version().unwrap_or(CoreVersion { major: 1, minor: 14, patch: 0 });
+        let version = self.core_version().unwrap_or(CoreVersion {
+            major: 1,
+            minor: 14,
+            patch: 0,
+        });
         self.render_config(&settings, version).config
     }
 
@@ -1540,7 +1729,10 @@ impl Engine {
         if enabled && running {
             let server = format!("127.0.0.1:{port}");
             if let Err(e) = sys::proxy::apply(&self.sysproxy_marker(), &server, &bypass) {
-                self.notice(NoticeKind::Error, Msg::new("notice.sysproxy_failed").arg(format!("{e:#}")));
+                self.notice(
+                    NoticeKind::Error,
+                    Msg::new("notice.sysproxy_failed").arg(format!("{e:#}")),
+                );
             }
         } else {
             self.clear_sysproxy();
@@ -1550,7 +1742,10 @@ impl Engine {
     fn clear_sysproxy(&self) {
         if self.host.is_none() {
             if let Err(e) = sys::proxy::restore(&self.sysproxy_marker()) {
-                self.notice(NoticeKind::Error, Msg::new("notice.sysproxy_failed").arg(format!("{e:#}")));
+                self.notice(
+                    NoticeKind::Error,
+                    Msg::new("notice.sysproxy_failed").arg(format!("{e:#}")),
+                );
             }
         }
     }
@@ -1573,7 +1768,8 @@ impl Engine {
     fn sync_tun_dns(&self) {
         #[cfg(target_os = "macos")]
         {
-            let want = self.host.is_none() && self.with(|s| s.settings.tun_enabled && s.status.is_running());
+            let want = self.host.is_none()
+                && self.with(|s| s.settings.tun_enabled && s.status.is_running());
             let marker = self.dns_marker();
             if !want {
                 self.restore_dns();
@@ -1601,13 +1797,18 @@ impl Engine {
                 self.log_app(LogLevel::Warn, format!("TUN DNS: {e:#}"));
                 return;
             }
-            let tun: Vec<(String, Vec<String>)> =
-                previous.iter().map(|(svc, _)| (svc.clone(), vec![crate::config::TUN_DNS.to_string()])).collect();
+            let tun: Vec<(String, Vec<String>)> = previous
+                .iter()
+                .map(|(svc, _)| (svc.clone(), vec![crate::config::TUN_DNS.to_string()]))
+                .collect();
             match sys::set_dns_settings(&tun) {
                 Ok(()) => self.log_app(LogLevel::Info, "DNS goes through TUN"),
                 Err(e) => {
                     self.restore_dns();
-                    self.notice(NoticeKind::Error, Msg::new("notice.tun_dns_failed").arg(format!("{e:#}")));
+                    self.notice(
+                        NoticeKind::Error,
+                        Msg::new("notice.tun_dns_failed").arg(format!("{e:#}")),
+                    );
                 }
             }
         }
@@ -1625,20 +1826,29 @@ impl Engine {
                     Err(e) => return Err(e.into()),
                 };
                 let saved: Value = serde_json::from_slice(&bytes)?;
-                let previous = serde_json::from_value::<Vec<(String, Vec<String>)>>(saved["services"].clone())?;
+                let previous = serde_json::from_value::<Vec<(String, Vec<String>)>>(
+                    saved["services"].clone(),
+                )?;
                 let now = sys::dns_settings()?;
                 let (restore, missing) = sys::dns_restore_plan(&previous, &now);
                 if !restore.is_empty() {
                     sys::set_dns_settings(&restore)?;
                 }
-                anyhow::ensure!(missing.is_empty(), "DNS restoration pending for {}", missing.join(", "));
+                anyhow::ensure!(
+                    missing.is_empty(),
+                    "DNS restoration pending for {}",
+                    missing.join(", ")
+                );
                 std::fs::remove_file(&marker)?;
                 self.log_app(LogLevel::Info, "DNS settings restored");
                 Ok(())
             })();
             match result {
                 Ok(()) => {}
-                Err(e) => self.notice(NoticeKind::Error, Msg::new("notice.tun_dns_failed").arg(format!("{e:#}"))),
+                Err(e) => self.notice(
+                    NoticeKind::Error,
+                    Msg::new("notice.tun_dns_failed").arg(format!("{e:#}")),
+                ),
             }
         }
     }
@@ -1647,7 +1857,9 @@ impl Engine {
     /// else what the system uses now.
     #[cfg(target_os = "macos")]
     fn upstream_dns(&self) -> Option<IpAddr> {
-        let saved = std::fs::read(self.dns_marker()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        let saved = std::fs::read(self.dns_marker())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
         let from_saved = saved
             .as_ref()
             .and_then(|v| v["upstream"].as_array())
@@ -1655,7 +1867,10 @@ impl Engine {
             .flatten()
             .filter_map(|x| x.as_str()?.parse::<IpAddr>().ok());
         let tun_dns: IpAddr = crate::config::TUN_DNS.parse().unwrap();
-        let mut candidates: Vec<IpAddr> = from_saved.chain(sys::system_dns_servers()).filter(|ip| *ip != tun_dns).collect();
+        let mut candidates: Vec<IpAddr> = from_saved
+            .chain(sys::system_dns_servers())
+            .filter(|ip| *ip != tun_dns)
+            .collect();
         candidates.sort_by_key(|ip| !ip.is_ipv4());
         candidates.into_iter().next()
     }
@@ -1667,7 +1882,9 @@ impl Engine {
         if self.host.is_some() {
             return;
         }
-        let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         let use_task = enabled && self.settings().run_as_admin && sys::is_elevated();
         let result = (|| -> Result<()> {
             if use_task {
@@ -1685,7 +1902,10 @@ impl Engine {
             Ok(())
         })();
         if let Err(e) = result {
-            self.notice(NoticeKind::Error, Msg::new("notice.login_failed").arg(format!("{e:#}")));
+            self.notice(
+                NoticeKind::Error,
+                Msg::new("notice.login_failed").arg(format!("{e:#}")),
+            );
         }
     }
 
@@ -1701,7 +1921,10 @@ impl Engine {
             return;
         }
         if let Err(e) = self.store.save_settings(&new) {
-            self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
+            self.notice(
+                NoticeKind::Error,
+                Msg::new("notice.save_failed").arg(format!("{e:#}")),
+            );
             return;
         }
         self.with(|s| s.settings = new.clone());
@@ -1732,7 +1955,10 @@ impl Engine {
             }
             if old.mode != new.mode {
                 if let Err(e) = this.api().set_mode(new.mode.as_str()).await {
-                    this.notice(NoticeKind::Error, Msg::new("notice.mode_failed").arg(format!("{e:#}")));
+                    this.notice(
+                        NoticeKind::Error,
+                        Msg::new("notice.mode_failed").arg(format!("{e:#}")),
+                    );
                 }
             }
             let version = this.core_version().unwrap_or(CoreVersion::MIN_SUPPORTED);
@@ -1763,12 +1989,14 @@ impl Engine {
         local_content: Option<String>,
     ) -> Result<String> {
         sub.id = new_id();
-        let content = local_content.map(|raw| -> Result<_> {
-            let nodes = self.process_content(&sub, &raw)?;
-            sub.node_count = nodes.len();
-            sub.last_update = Some(now_unix());
-            Ok((raw, nodes))
-        }).transpose()?;
+        let content = local_content
+            .map(|raw| -> Result<_> {
+                let nodes = self.process_content(&sub, &raw)?;
+                sub.node_count = nodes.len();
+                sub.last_update = Some(now_unix());
+                Ok((raw, nodes))
+            })
+            .transpose()?;
         let id = sub.id.clone();
         let remote = sub.is_remote();
         sub.cache_generation = None;
@@ -1780,7 +2008,8 @@ impl Engine {
             self.update_subscription(&id);
         } else {
             let this = self.clone();
-            self.rt.spawn(async move { this.after_nodes_changed().await });
+            self.rt
+                .spawn(async move { this.after_nodes_changed().await });
         }
         self.wake_scheduler.notify_one();
         Ok(id)
@@ -1791,7 +2020,14 @@ impl Engine {
     pub fn add_local_nodes(self: &Arc<Self>, text: &str) -> Result<(usize, Vec<String>)> {
         let parsed = parse_subscription(text).map_err(|e| anyhow!(e))?;
         if parsed.nodes.is_empty() {
-            bail!("{}", parsed.skipped.first().cloned().unwrap_or_else(|| "no supported nodes found".into()));
+            bail!(
+                "{}",
+                parsed
+                    .skipped
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "no supported nodes found".into())
+            );
         }
         let added = parsed.nodes.len();
         let _writer = self.subscription_writer();
@@ -1804,7 +2040,9 @@ impl Engine {
     pub fn remove_local_node(self: &Arc<Self>, index: usize) -> Result<()> {
         let _writer = self.subscription_writer();
         let mut nodes = self.nodes(LOCAL_NODES_ID);
-        if index >= nodes.len() { return Ok(()); }
+        if index >= nodes.len() {
+            return Ok(());
+        }
         nodes.remove(index);
         if nodes.is_empty() {
             self.remove_subscriptions_locked(&[LOCAL_NODES_ID.to_owned()])?;
@@ -1816,14 +2054,18 @@ impl Engine {
 
     fn save_local_nodes(self: &Arc<Self>, nodes: Vec<Node>) -> Result<()> {
         let mut sub = self.local_group().unwrap_or_else(|| Subscription {
-            id: LOCAL_NODES_ID.into(), name: LOCAL_NODES_NAME.into(),
-            auto_update: false, update_on_start: false, ..Default::default()
+            id: LOCAL_NODES_ID.into(),
+            name: LOCAL_NODES_NAME.into(),
+            auto_update: false,
+            update_on_start: false,
+            ..Default::default()
         });
         sub.node_count = nodes.len();
         sub.last_update = Some(now_unix());
         self.commit_subscription(sub, Some((String::new(), nodes)))?;
         let this = self.clone();
-        self.rt.spawn(async move { this.after_nodes_changed().await });
+        self.rt
+            .spawn(async move { this.after_nodes_changed().await });
         Ok(())
     }
 
@@ -1835,20 +2077,36 @@ impl Engine {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .chain(config.get("endpoints").and_then(Value::as_array).into_iter().flatten())
+            .chain(
+                config
+                    .get("endpoints")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            )
             .find(|o| o.get("tag").and_then(Value::as_str) == Some(tag))
             .ok_or_else(|| anyhow!("node not found"))?;
         crate::convert::outbound_share_link(tag, ob).map_err(|e| anyhow!(e))
     }
 
     /// Saves edits to an existing subscription.
-    pub fn save_subscription(self: &Arc<Self>, sub: Subscription, local_content: Option<String>) -> Result<()> {
+    pub fn save_subscription(
+        self: &Arc<Self>,
+        sub: Subscription,
+        local_content: Option<String>,
+    ) -> Result<()> {
         let _commit = self.subscription_writer();
         self.save_subscription_locked(sub, local_content)
     }
 
-    fn save_subscription_locked(self: &Arc<Self>, sub: Subscription, local_content: Option<String>) -> Result<()> {
-        let old = self.subscription(&sub.id).ok_or_else(|| anyhow!("subscription not found"))?;
+    fn save_subscription_locked(
+        self: &Arc<Self>,
+        sub: Subscription,
+        local_content: Option<String>,
+    ) -> Result<()> {
+        let old = self
+            .subscription(&sub.id)
+            .ok_or_else(|| anyhow!("subscription not found"))?;
         let mut sub = sub;
         sub.cache_generation = old.cache_generation;
         sub.node_count = old.node_count;
@@ -1858,8 +2116,10 @@ impl Engine {
         sub.info = old.info.clone();
         sub.web_page = old.web_page.clone();
         let mut refetch = sub.is_remote()
-            && (old.url != sub.url || old.user_agent != sub.user_agent
-                || old.update_via != sub.update_via || old.last_update.is_none());
+            && (old.url != sub.url
+                || old.user_agent != sub.user_agent
+                || old.update_via != sub.update_via
+                || old.last_update.is_none());
         let refilter = !refetch && (old.include != sub.include || old.exclude != sub.exclude);
         let content = match local_content {
             Some(content) => Some(content),
@@ -1871,14 +2131,16 @@ impl Engine {
             None => None,
         };
         let nodes_changed = content.is_some();
-        let content = content.map(|raw| -> Result<_> {
-            let nodes = self.process_content(&sub, &raw)?;
-            sub.node_count = nodes.len();
-            if !refilter {
-                sub.last_update = Some(now_unix());
-            }
-            Ok((raw, nodes))
-        }).transpose()?;
+        let content = content
+            .map(|raw| -> Result<_> {
+                let nodes = self.process_content(&sub, &raw)?;
+                sub.node_count = nodes.len();
+                if !refilter {
+                    sub.last_update = Some(now_unix());
+                }
+                Ok((raw, nodes))
+            })
+            .transpose()?;
         let reload = nodes_changed || old.enabled != sub.enabled || old.name != sub.name;
         self.commit_subscription(sub, content)?;
         self.wake_scheduler.notify_one();
@@ -1886,13 +2148,18 @@ impl Engine {
             self.update_subscription(&old.id);
         } else if reload {
             let this = self.clone();
-            self.rt.spawn(async move { this.after_nodes_changed().await });
+            self.rt
+                .spawn(async move { this.after_nodes_changed().await });
         }
         Ok(())
     }
 
     /// All callers hold subscription_commit. Only the index rename publishes a generation.
-    fn commit_subscription(&self, mut sub: Subscription, content: Option<(String, Vec<Node>)>) -> Result<bool> {
+    fn commit_subscription(
+        &self,
+        mut sub: Subscription,
+        content: Option<(String, Vec<Node>)>,
+    ) -> Result<bool> {
         let id = sub.id.clone();
         let mut next = self.with(|s| s.subs.clone());
         let old = next.iter().position(|x| x.id == id);
@@ -1901,11 +2168,16 @@ impl Engine {
             let generation = self.store.stage_content(&sub, raw, nodes)?;
             sub.cache_generation = Some(generation);
             Some(generation)
-        } else { None };
+        } else {
+            None
+        };
         let previous = if let Some(i) = old {
             Some(std::mem::replace(&mut next[i], sub))
         } else {
-            let at = next.iter().position(Subscription::is_local_nodes).unwrap_or(next.len());
+            let at = next
+                .iter()
+                .position(Subscription::is_local_nodes)
+                .unwrap_or(next.len());
             next.insert(at, sub);
             None
         };
@@ -1925,14 +2197,19 @@ impl Engine {
                 changed
             })
         });
-        if let Some(old) = previous.filter(|_| content_changed) { self.store.retire(&old); }
+        if let Some(old) = previous.filter(|_| content_changed) {
+            self.store.retire(&old);
+        }
         self.emit(Event::Subscriptions);
         Ok(changed)
     }
 
     fn report_subscription_save(&self, result: Result<()>) {
         if let Err(e) = result {
-            self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
+            self.notice(
+                NoticeKind::Error,
+                Msg::new("notice.save_failed").arg(format!("{e:#}")),
+            );
         }
     }
 
@@ -1955,10 +2232,16 @@ impl Engine {
 
     fn remove_subscriptions_locked(self: &Arc<Self>, ids: &[String]) -> Result<()> {
         self.store.require_write(&self.store.paths.subs_file())?;
-        let (removed, kept): (Vec<_>, Vec<_>) = self.with(|s| s.subs.clone())
-            .into_iter().partition(|s| ids.contains(&s.id));
-        if removed.is_empty() { return Ok(()); }
-        for sub in &removed { self.store.check_subscription(sub)?; }
+        let (removed, kept): (Vec<_>, Vec<_>) = self
+            .with(|s| s.subs.clone())
+            .into_iter()
+            .partition(|s| ids.contains(&s.id));
+        if removed.is_empty() {
+            return Ok(());
+        }
+        for sub in &removed {
+            self.store.check_subscription(sub)?;
+        }
         self.store.save_subscriptions(&kept)?;
         self.with(|s| {
             s.subs = kept;
@@ -1967,10 +2250,13 @@ impl Engine {
                 s.retry_after.remove(&sub.id);
             }
         });
-        for sub in removed { self.store.retire(&sub); }
+        for sub in removed {
+            self.store.retire(&sub);
+        }
         self.emit(Event::Subscriptions);
         let this = self.clone();
-        self.rt.spawn(async move { this.after_nodes_changed().await });
+        self.rt
+            .spawn(async move { this.after_nodes_changed().await });
         Ok(())
     }
 
@@ -1980,7 +2266,10 @@ impl Engine {
             self.store.require_write(&self.store.paths.subs_file())?;
             let mut next = self.with(|s| s.subs.clone());
             let mut changed = false;
-            for sub in next.iter_mut().filter(|s| ids.contains(&s.id) && s.enabled != enabled) {
+            for sub in next
+                .iter_mut()
+                .filter(|s| ids.contains(&s.id) && s.enabled != enabled)
+            {
                 self.store.check_subscription(sub)?;
                 sub.enabled = enabled;
                 changed = true;
@@ -1991,7 +2280,8 @@ impl Engine {
                 self.emit(Event::Subscriptions);
                 self.wake_scheduler.notify_one();
                 let this = self.clone();
-                self.rt.spawn(async move { this.after_nodes_changed().await });
+                self.rt
+                    .spawn(async move { this.after_nodes_changed().await });
             }
             Ok(())
         })();
@@ -2011,7 +2301,8 @@ impl Engine {
             return;
         }
         let this = self.clone();
-        self.rt.spawn(async move { this.update_many(ids, false).await });
+        self.rt
+            .spawn(async move { this.update_many(ids, false).await });
     }
 
     pub fn move_subscription(&self, id: &str, delta: isize) {
@@ -2057,10 +2348,18 @@ impl Engine {
     fn process_content(&self, sub: &Subscription, content: &str) -> Result<Vec<Node>> {
         let parsed = parse_subscription(content).map_err(|e| anyhow!(e))?;
         if !parsed.skipped.is_empty() {
-            self.log_app(LogLevel::Warn, format!("{}: skipped {} unsupported entries", sub.display_name(), parsed.skipped.len()));
+            self.log_app(
+                LogLevel::Warn,
+                format!(
+                    "{}: skipped {} unsupported entries",
+                    sub.display_name(),
+                    parsed.skipped.len()
+                ),
+            );
         }
         let total = parsed.nodes.len();
-        let nodes = filter_nodes(parsed.nodes, &sub.include, &sub.exclude).map_err(|e| anyhow!(e))?;
+        let nodes =
+            filter_nodes(parsed.nodes, &sub.include, &sub.exclude).map_err(|e| anyhow!(e))?;
         if nodes.is_empty() {
             if total > 0 {
                 bail!("all {total} nodes were removed by the filters");
@@ -2132,7 +2431,10 @@ impl Engine {
                 return false;
             };
             if let Err(e) = self.store.check_subscription(&sub) {
-                self.with(|s| { s.updating.remove(id); s.retry_after.insert(id.into(), now_unix() + 600); });
+                self.with(|s| {
+                    s.updating.remove(id);
+                    s.retry_after.insert(id.into(), now_unix() + 600);
+                });
                 self.report_subscription_save(Err(e));
                 self.emit(Event::Subscriptions);
                 return false;
@@ -2140,7 +2442,10 @@ impl Engine {
             let result = self.fetch_nodes(&sub).await;
             let _commit = self.subscription_writer();
             let current = self.subscription(id);
-            if current.as_ref().is_none_or(|now| !same_subscription_request(now, &sub)) {
+            if current
+                .as_ref()
+                .is_none_or(|now| !same_subscription_request(now, &sub))
+            {
                 // A user edit may have requested a refresh while this ID was busy.
                 // Retry with the latest parameters; deletion exits at the top.
                 continue;
@@ -2169,7 +2474,10 @@ impl Engine {
     }
 
     fn finish_subscription_update(
-        &self, sub: &Subscription, result: Result<(fetch::Fetched, Vec<Node>)>, quiet: bool,
+        &self,
+        sub: &Subscription,
+        result: Result<(fetch::Fetched, Vec<Node>)>,
+        quiet: bool,
     ) -> bool {
         let id = sub.id.as_str();
         let now = now_unix();
@@ -2201,7 +2509,10 @@ impl Engine {
                     format!("updated {name} via {route}: {count} nodes"),
                 );
                 if !quiet {
-                    self.notice(NoticeKind::Success, Msg::new("notice.sub_updated").arg(&name).arg(count));
+                    self.notice(
+                        NoticeKind::Success,
+                        Msg::new("notice.sub_updated").arg(&name).arg(count),
+                    );
                 }
                 changed
             }
@@ -2215,7 +2526,10 @@ impl Engine {
                     self.report_subscription_save(Err(err));
                 }
                 self.log_app(LogLevel::Error, format!("update {name} failed: {msg}"));
-                self.notice(NoticeKind::Error, Msg::new("notice.sub_failed").arg(&name).arg(&msg));
+                self.notice(
+                    NoticeKind::Error,
+                    Msg::new("notice.sub_failed").arg(&name).arg(&msg),
+                );
                 false
             }
         }
@@ -2229,7 +2543,9 @@ impl Engine {
                 let mut next: Option<i64> = None;
                 for sub in &s.subs {
                     let Some(at) = sub.next_due() else { continue };
-                    if self.store.check_subscription(sub).is_err() { continue; }
+                    if self.store.check_subscription(sub).is_err() {
+                        continue;
+                    }
                     let at = at.max(s.retry_after.get(&sub.id).copied().unwrap_or_default());
                     if at <= now {
                         if !s.updating.contains(&sub.id) {
@@ -2257,7 +2573,10 @@ impl Engine {
                 (due, next)
             });
             if !due.is_empty() {
-                self.log_app(LogLevel::Info, format!("scheduled update of {} subscription(s)", due.len()));
+                self.log_app(
+                    LogLevel::Info,
+                    format!("scheduled update of {} subscription(s)", due.len()),
+                );
                 self.update_many(due, true).await;
                 continue;
             }
@@ -2287,7 +2606,10 @@ impl Engine {
         let _save = crate::lock(&self.list_save);
         let providers = self.rule_providers();
         if let Err(e) = self.store.save_rule_providers(&providers) {
-            self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
+            self.notice(
+                NoticeKind::Error,
+                Msg::new("notice.save_failed").arg(format!("{e:#}")),
+            );
         }
         self.emit(Event::RuleProviders);
     }
@@ -2299,7 +2621,10 @@ impl Engine {
         }
         let id = p.id.clone();
         if let Err(e) = self.try_save_rule_provider(p) {
-            self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
+            self.notice(
+                NoticeKind::Error,
+                Msg::new("notice.save_failed").arg(format!("{e:#}")),
+            );
         }
         id
     }
@@ -2315,7 +2640,9 @@ impl Engine {
                 let mut next = s.providers.clone();
                 let refetch = match next.iter_mut().find(|x| x.id == id) {
                     Some(slot) => {
-                        let changed = slot.source != p.source || slot.format != p.format || slot.stored.is_none();
+                        let changed = slot.source != p.source
+                            || slot.format != p.format
+                            || slot.stored.is_none();
                         *slot = p;
                         changed
                     }
@@ -2410,14 +2737,20 @@ impl Engine {
             bail!("missing target");
         }
         let current = self.settings().custom_rules;
-        if let Some(next) = rules::update_custom_rule_line(&current, line_index, kind, &value, target, enabled) {
+        if let Some(next) =
+            rules::update_custom_rule_line(&current, line_index, kind, &value, target, enabled)
+        {
             self.set_custom_rules(next)?;
         }
         Ok(())
     }
 
     /// Enables or disables one custom rule line without deleting it.
-    pub fn set_custom_rule_enabled(self: &Arc<Self>, line_index: usize, enabled: bool) -> Result<()> {
+    pub fn set_custom_rule_enabled(
+        self: &Arc<Self>,
+        line_index: usize,
+        enabled: bool,
+    ) -> Result<()> {
         let current = self.settings().custom_rules;
         if let Some(next) = rules::set_custom_rule_enabled(&current, line_index, enabled) {
             self.set_custom_rules(next)?;
@@ -2453,7 +2786,10 @@ impl Engine {
         let _save = crate::lock(&self.list_save);
         let groups = self.custom_rule_groups();
         if let Err(e) = self.store.save_custom_rule_groups(&groups) {
-            self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
+            self.notice(
+                NoticeKind::Error,
+                Msg::new("notice.save_failed").arg(format!("{e:#}")),
+            );
         }
         self.emit(Event::RuleProviders);
     }
@@ -2469,11 +2805,19 @@ impl Engine {
         if name.is_empty() {
             bail!("group name cannot be empty");
         }
-        let dup = self.with(|s| s.custom_groups.iter().any(|g| g.name.eq_ignore_ascii_case(&name)));
+        let dup = self.with(|s| {
+            s.custom_groups
+                .iter()
+                .any(|g| g.name.eq_ignore_ascii_case(&name))
+        });
         if dup {
             bail!("group `{name}` already exists");
         }
-        let target = if target.trim().is_empty() { "proxy".to_string() } else { target.trim().to_string() };
+        let target = if target.trim().is_empty() {
+            "proxy".to_string()
+        } else {
+            target.trim().to_string()
+        };
         let mut g = CustomRuleGroup {
             id: new_id(),
             name,
@@ -2498,7 +2842,10 @@ impl Engine {
             bail!("group name cannot be empty");
         }
         let (old_name, new_display_target) = self.with(|s| -> Result<(String, String)> {
-            if s.custom_groups.iter().any(|g| g.id != id && g.name.eq_ignore_ascii_case(&new_name)) {
+            if s.custom_groups
+                .iter()
+                .any(|g| g.id != id && g.name.eq_ignore_ascii_case(&new_name))
+            {
                 bail!("group `{new_name}` already exists");
             }
             let Some(g) = s.custom_groups.iter_mut().find(|g| g.id == id) else {
@@ -2509,7 +2856,12 @@ impl Engine {
         })?;
         self.save_custom_groups();
         let current = self.settings().custom_rules;
-        let next = rules::rename_custom_rule_group_in_text(&current, &old_name, &new_name, Some(&new_display_target));
+        let next = rules::rename_custom_rule_group_in_text(
+            &current,
+            &old_name,
+            &new_name,
+            Some(&new_display_target),
+        );
         if next != current {
             let _ = self.set_custom_rules(next);
         } else {
@@ -2519,7 +2871,12 @@ impl Engine {
     }
 
     /// Updates a custom rule group's routing target and whether it exposes its own Proxies group.
-    pub fn set_custom_rule_group_target(self: &Arc<Self>, id: &str, target: String, own_group: bool) {
+    pub fn set_custom_rule_group_target(
+        self: &Arc<Self>,
+        id: &str,
+        target: String,
+        own_group: bool,
+    ) {
         let updated = self.with(|s| {
             let g = s.custom_groups.iter_mut().find(|x| x.id == id)?;
             g.target = target;
@@ -2575,7 +2932,11 @@ impl Engine {
             self.save_custom_groups();
             let current = self.settings().custom_rules;
             // If member rules pointed to the deleted group's own selector, fall back to its base target.
-            let fallback = if g.own_group { Some(g.target.as_str()) } else { None };
+            let fallback = if g.own_group {
+                Some(g.target.as_str())
+            } else {
+                None
+            };
             let next = rules::ungroup_custom_rule_group_in_text(&current, &g.name, fallback);
             if next != current {
                 let _ = self.set_custom_rules(next);
@@ -2606,7 +2967,12 @@ impl Engine {
 
     /// How a custom rule group's node group picks its node (Manual / Auto strategy + Region).
     /// Applied live through the Clash API without restarting sing-box.
-    pub fn set_custom_rule_group_pick(self: &Arc<Self>, id: &str, pick: Option<AutoStrategy>, region: &str) {
+    pub fn set_custom_rule_group_pick(
+        self: &Arc<Self>,
+        id: &str,
+        pick: Option<AutoStrategy>,
+        region: &str,
+    ) {
         let changed = self.with(|s| {
             let g = s.custom_groups.iter_mut().find(|x| x.id == id)?;
             let changed = g.pick != pick || g.region != region;
@@ -2637,9 +3003,8 @@ impl Engine {
         if let Err(e) = rules::validate_custom_value(kind, &value) {
             bail!("{e}");
         }
-        let group = group_id.and_then(|gid| {
-            self.with(|s| s.custom_groups.iter().find(|g| g.id == gid).cloned())
-        });
+        let group = group_id
+            .and_then(|gid| self.with(|s| s.custom_groups.iter().find(|g| g.id == gid).cloned()));
         let effective_target = match &group {
             Some(g) => g.display_target().to_string(),
             None => {
@@ -2660,10 +3025,13 @@ impl Engine {
 
     /// Moves a custom rule into a custom rule group (`Some(group_id)`) or back to
     /// Ungrouped (`None`). When moved into a group, its target follows the group.
-    pub fn move_custom_rule_to_group(self: &Arc<Self>, line_index: usize, group_id: Option<&str>) -> Result<()> {
-        let dest = group_id.and_then(|gid| {
-            self.with(|s| s.custom_groups.iter().find(|g| g.id == gid).cloned())
-        });
+    pub fn move_custom_rule_to_group(
+        self: &Arc<Self>,
+        line_index: usize,
+        group_id: Option<&str>,
+    ) -> Result<()> {
+        let dest = group_id
+            .and_then(|gid| self.with(|s| s.custom_groups.iter().find(|g| g.id == gid).cloned()));
         if group_id.is_some() && dest.is_none() {
             bail!("group not found");
         }
@@ -2673,7 +3041,12 @@ impl Engine {
             Some(g) => (Some(g.name.as_str()), Some(g.display_target().to_string())),
             None => (None, None),
         };
-        if let Some(next) = rules::move_custom_rule_to_group(&current, line_index, group_name, new_target.as_deref()) {
+        if let Some(next) = rules::move_custom_rule_to_group(
+            &current,
+            line_index,
+            group_name,
+            new_target.as_deref(),
+        ) {
             self.set_custom_rules(next)?;
         }
         Ok(())
@@ -2702,13 +3075,22 @@ impl Engine {
 
     /// Whether a curated service preset is currently present in rule providers.
     pub fn has_service_preset(&self, preset_id: &str) -> bool {
-        self.with(|s| s.providers.iter().any(|p| p.preset.as_deref() == Some(preset_id)))
+        self.with(|s| {
+            s.providers
+                .iter()
+                .any(|p| p.preset.as_deref() == Some(preset_id))
+        })
     }
 
     /// Adds a curated service from [`rules::SERVICE_PRESETS`] if not already present.
     pub fn add_service_preset(self: &Arc<Self>, preset_id: &str) -> Option<String> {
         let preset = rules::service_preset(preset_id)?;
-        if let Some(existing) = self.with(|s| s.providers.iter().find(|p| p.preset.as_deref() == Some(preset_id)).map(|p| p.id.clone())) {
+        if let Some(existing) = self.with(|s| {
+            s.providers
+                .iter()
+                .find(|p| p.preset.as_deref() == Some(preset_id))
+                .map(|p| p.id.clone())
+        }) {
             return Some(existing);
         }
         let geosite_url = self.settings().geosite_url;
@@ -2736,8 +3118,9 @@ impl Engine {
         let spec = profile.spec();
         let geosite_url = self.settings().geosite_url;
         let (to_remove, to_fetch): (Vec<RuleProvider>, Vec<String>) = self.with(|s| {
-            let (old_presets, kept): (Vec<_>, Vec<_>) =
-                std::mem::take(&mut s.providers).into_iter().partition(|p| p.preset.is_some());
+            let (old_presets, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut s.providers)
+                .into_iter()
+                .partition(|p| p.preset.is_some());
             // Keep cached files & ids for presets that remain in the new profile.
             let mut reused_by_preset: HashMap<String, RuleProvider> = old_presets
                 .into_iter()
@@ -2746,7 +3129,9 @@ impl Engine {
             let mut next_presets = Vec::new();
             let mut fetch = Vec::new();
             for &(pid, own_group) in spec.services {
-                let Some(sp) = rules::service_preset(pid) else { continue };
+                let Some(sp) = rules::service_preset(pid) else {
+                    continue;
+                };
                 if let Some(mut existing) = reused_by_preset.remove(pid) {
                     existing.enabled = true;
                     existing.target = sp.default_target.to_string();
@@ -2798,13 +3183,18 @@ impl Engine {
         });
         rules::RuleProfile::ALL.into_iter().find(|&profile| {
             let spec = profile.spec();
-            if s.bypass_cn != spec.bypass_cn || s.block_ads != spec.block_ads || s.final_direct != spec.final_direct {
+            if s.bypass_cn != spec.bypass_cn
+                || s.block_ads != spec.block_ads
+                || s.final_direct != spec.final_direct
+            {
                 return false;
             }
             if active_presets.len() != spec.services.len() {
                 return false;
             }
-            spec.services.iter().all(|(id, _)| active_presets.iter().any(|a| a == id))
+            spec.services
+                .iter()
+                .all(|(id, _)| active_presets.iter().any(|a| a == id))
         })
     }
 
@@ -2815,9 +3205,19 @@ impl Engine {
         let providers = self.rule_providers();
         let rules_dir = self.rules_dir();
         let geo_path = self.geoip_file();
-        rules::match_rule_query(query, &settings, &custom_groups, &providers, &rules_dir, |ip| {
-            geo::lookup(&geo_path, &[ip]).ok().and_then(|m| m.get(&ip).cloned()).is_some_and(|c| c == "CN")
-        })
+        rules::match_rule_query(
+            query,
+            &settings,
+            &custom_groups,
+            &providers,
+            &rules_dir,
+            |ip| {
+                geo::lookup(&geo_path, &[ip])
+                    .ok()
+                    .and_then(|m| m.get(&ip).cloned())
+                    .is_some_and(|c| c == "CN")
+            },
+        )
     }
 
     /// Applies saves of `CustomRule.list` made outside the app, by any editor.
@@ -2826,7 +3226,9 @@ impl Engine {
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             // A file being replaced may be missing or half-written for a moment.
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             if text != self.settings().custom_rules {
                 self.log_app(LogLevel::Info, "CustomRule.list changed; applying it");
                 self.update_settings(move |s| s.custom_rules = text);
@@ -2850,19 +3252,28 @@ impl Engine {
         if !p.is_remote() {
             let path = PathBuf::from(p.source.trim());
             let binary = p.format == rules::RuleFormat::SingBoxBinary
-                || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("srs"));
+                || path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("srs"));
             return (!binary && path.is_file()).then_some((path, true));
         }
         if p.stored != Some(rules::RuleFormat::SingBoxSource) {
             return None;
         }
-        crate::config::provider_file(&self.rules_dir(), &p).filter(|f| f.is_file()).map(|f| (f, false))
+        crate::config::provider_file(&self.rules_dir(), &p)
+            .filter(|f| f.is_file())
+            .map(|f| (f, false))
     }
 
     /// Applies each save of a rule-set file open in an editor, for a couple of
     /// hours. A local source is converted again; the core reloads a stored
     /// copy by itself.
-    pub fn watch_rule_provider_edits(self: &Arc<Self>, id: &str, path: PathBuf, local_source: bool) {
+    pub fn watch_rule_provider_edits(
+        self: &Arc<Self>,
+        id: &str,
+        path: PathBuf,
+        local_source: bool,
+    ) {
         if !self.with(|s| s.editing.insert(id.to_string())) {
             return;
         }
@@ -2884,7 +3295,9 @@ impl Engine {
                     // A broken save shows on the rule-set's row.
                     let checked = std::fs::read(&path)
                         .map_err(|e| e.to_string())
-                        .and_then(|b| rules::convert_rules("", rules::RuleFormat::SingBoxSource, &b));
+                        .and_then(|b| {
+                            rules::convert_rules("", rules::RuleFormat::SingBoxSource, &b)
+                        });
                     this.with(|s| {
                         if let Some(p) = s.providers.iter_mut().find(|p| p.id == id) {
                             match &checked {
@@ -2899,7 +3312,10 @@ impl Engine {
                     });
                     this.save_providers();
                 }
-                this.log_app(LogLevel::Info, format!("rule-set file saved: {}", path.display()));
+                this.log_app(
+                    LogLevel::Info,
+                    format!("rule-set file saved: {}", path.display()),
+                );
             }
             this.with(|s| s.editing.remove(&id));
         });
@@ -2915,7 +3331,12 @@ impl Engine {
 
     /// How a rule-set's group picks its node. Applied through the Clash API,
     /// like Auto, so the core keeps running.
-    pub fn set_rule_group_pick(self: &Arc<Self>, id: &str, pick: Option<AutoStrategy>, region: &str) {
+    pub fn set_rule_group_pick(
+        self: &Arc<Self>,
+        id: &str,
+        pick: Option<AutoStrategy>,
+        region: &str,
+    ) {
         let changed = self.with(|s| {
             let p = s.providers.iter_mut().find(|x| x.id == id)?;
             let changed = p.pick != pick || p.region != region;
@@ -2957,7 +3378,9 @@ impl Engine {
     /// Removes several rule-sets with a single core reload.
     pub fn remove_rule_providers(self: &Arc<Self>, ids: &[String]) {
         let removed: Vec<RuleProvider> = self.with(|s| {
-            let (gone, kept) = std::mem::take(&mut s.providers).into_iter().partition(|p| ids.contains(&p.id));
+            let (gone, kept) = std::mem::take(&mut s.providers)
+                .into_iter()
+                .partition(|p| ids.contains(&p.id));
             s.providers = kept;
             gone
         });
@@ -3003,7 +3426,11 @@ impl Engine {
         self.rt.spawn(async move {
             let total = ids.len();
             let ok = this.update_providers(ids, true).await;
-            let kind = if ok == total { NoticeKind::Success } else { NoticeKind::Warning };
+            let kind = if ok == total {
+                NoticeKind::Success
+            } else {
+                NoticeKind::Warning
+            };
             this.notice(kind, Msg::new("notice.rules_batch").arg(ok).arg(total - ok));
         });
     }
@@ -3030,12 +3457,22 @@ impl Engine {
     }
 
     pub fn update_all_rule_providers(self: &Arc<Self>) {
-        let ids: Vec<String> = self.with(|s| s.providers.iter().filter(|p| p.enabled).map(|p| p.id.clone()).collect());
+        let ids: Vec<String> = self.with(|s| {
+            s.providers
+                .iter()
+                .filter(|p| p.enabled)
+                .map(|p| p.id.clone())
+                .collect()
+        });
         let this = self.clone();
         self.rt.spawn(async move {
             let total = ids.len();
             let ok = this.update_providers(ids, true).await;
-            let kind = if ok == total { NoticeKind::Success } else { NoticeKind::Warning };
+            let kind = if ok == total {
+                NoticeKind::Success
+            } else {
+                NoticeKind::Warning
+            };
             this.notice(kind, Msg::new("notice.rules_batch").arg(ok).arg(total - ok));
         });
     }
@@ -3083,7 +3520,11 @@ impl Engine {
         self.rt.spawn(async move {
             let ok = this.update_providers(ids.clone(), true).await;
             let failed = ids.len() - ok;
-            let kind = if failed == 0 { NoticeKind::Success } else { NoticeKind::Warning };
+            let kind = if failed == 0 {
+                NoticeKind::Success
+            } else {
+                NoticeKind::Warning
+            };
             this.notice(kind, Msg::new("notice.rules_batch").arg(ok).arg(failed));
         });
         Ok(n)
@@ -3104,14 +3545,19 @@ impl Engine {
     }
 
     async fn download_with(&self, url: &str, timeout: Duration) -> Result<Vec<u8>> {
-        fetch::bounded_body(self.download_response(url, timeout).await?, 64 * 1024 * 1024).await
+        fetch::bounded_body(
+            self.download_response(url, timeout).await?,
+            64 * 1024 * 1024,
+        )
+        .await
     }
 
     async fn download_response(&self, url: &str, timeout: Duration) -> Result<reqwest::Response> {
         let routes = self.routes();
         let mirror = self.settings().github_mirror.trim().to_string();
         let url = if !mirror.is_empty()
-            && (url.starts_with("https://raw.githubusercontent.com/") || url.starts_with("https://github.com/"))
+            && (url.starts_with("https://raw.githubusercontent.com/")
+                || url.starts_with("https://github.com/"))
         {
             format!("{mirror}{url}")
         } else {
@@ -3120,7 +3566,12 @@ impl Engine {
         let mut last = anyhow!("no route");
         for route in &routes {
             let client = fetch::client(route, timeout, "BoxPilot")?;
-            match client.get(&url).send().await.and_then(|r| r.error_for_status()) {
+            match client
+                .get(&url)
+                .send()
+                .await
+                .and_then(|r| r.error_for_status())
+            {
                 Ok(resp) => return Ok(resp),
                 Err(e) => last = e.without_url().into(),
             }
@@ -3157,7 +3608,11 @@ impl Engine {
             self.notice(NoticeKind::Warning, Msg::new("notice.start_core_first"));
             return;
         }
-        let queued: Vec<String> = self.with(|s| tags.into_iter().filter(|t| s.real_testing.insert(t.clone())).collect());
+        let queued: Vec<String> = self.with(|s| {
+            tags.into_iter()
+                .filter(|t| s.real_testing.insert(t.clone()))
+                .collect()
+        });
         if queued.is_empty() {
             return;
         }
@@ -3176,7 +3631,9 @@ impl Engine {
                                 Ok(()) => speed::latency(&lease.proxy_url(port)).await,
                                 Err(_) => None,
                             }
-                        } else { None };
+                        } else {
+                            None
+                        };
                         this.with(|s| {
                             s.real_testing.remove(&tag);
                             s.real_delays.insert(tag.clone(), d);
@@ -3215,7 +3672,11 @@ impl Engine {
             self.notice(NoticeKind::Warning, Msg::new("notice.start_core_first"));
             return;
         }
-        let queued: Vec<String> = self.with(|s| tags.into_iter().filter(|t| s.speed_testing.insert(t.clone())).collect());
+        let queued: Vec<String> = self.with(|s| {
+            tags.into_iter()
+                .filter(|t| s.speed_testing.insert(t.clone()))
+                .collect()
+        });
         if queued.is_empty() {
             return;
         }
@@ -3230,7 +3691,8 @@ impl Engine {
                 let url = this.settings().urltest_url;
                 let checked: Vec<(String, Option<u32>)> = futures_util::stream::iter(order)
                     .map(|tag| {
-                        let (api, url, cancel) = (api.clone(), url.clone(), this.speed_cancel.clone());
+                        let (api, url, cancel) =
+                            (api.clone(), url.clone(), this.speed_cancel.clone());
                         async move {
                             if cancel.load(Ordering::Relaxed) {
                                 return (tag, None);
@@ -3275,7 +3737,9 @@ impl Engine {
                     this.with(|s| s.speed_testing.remove(&tag));
                     continue;
                 }
-                let result = this.speed_test_one_cancellable(&tag, speed::DOWNLOAD_BYTES).await;
+                let result = this
+                    .speed_test_one_cancellable(&tag, speed::DOWNLOAD_BYTES)
+                    .await;
                 let cancelled = this.speed_cancel.load(Ordering::Relaxed);
                 this.with(|s| {
                     s.speed_testing.remove(&tag);
@@ -3294,7 +3758,9 @@ impl Engine {
         if port == 0 || !self.status().is_running() {
             return speed::SpeedResult::default();
         }
-        let Some(lease) = self.probe_pool.acquire().await else { return speed::SpeedResult::default() };
+        let Some(lease) = self.probe_pool.acquire().await else {
+            return speed::SpeedResult::default();
+        };
         if self.api().select(&lease.tag(), tag).await.is_err() {
             return speed::SpeedResult::default();
         }
@@ -3306,8 +3772,12 @@ impl Engine {
         if port == 0 || !self.status().is_running() || self.speed_cancel.load(Ordering::Relaxed) {
             return speed::SpeedResult::default();
         }
-        let Some(lease) = self.probe_pool.acquire().await else { return speed::SpeedResult::default() };
-        if self.speed_cancel.load(Ordering::Relaxed) || self.api().select(&lease.tag(), tag).await.is_err() {
+        let Some(lease) = self.probe_pool.acquire().await else {
+            return speed::SpeedResult::default();
+        };
+        if self.speed_cancel.load(Ordering::Relaxed)
+            || self.api().select(&lease.tag(), tag).await.is_err()
+        {
             return speed::SpeedResult::default();
         }
         speed::measure_cancellable(&lease.proxy_url(port), bytes, &self.speed_cancel).await
@@ -3357,7 +3827,11 @@ impl Engine {
                     };
                     let every = Duration::from_secs(u64::from(s.urltest_interval_min.max(1)) * 60);
                     if last_test.is_none_or(|t| t.elapsed() >= every) {
-                        let names = if s.auto_test_nodes { members.clone() } else { candidates() };
+                        let names = if s.auto_test_nodes {
+                            members.clone()
+                        } else {
+                            candidates()
+                        };
                         self.measure_delays(names).await;
                         last_test = Some(Instant::now());
                     } else {
@@ -3376,7 +3850,8 @@ impl Engine {
                         }
                     }
                     let _ = self.refresh_proxies_async().await;
-                    let left = every.saturating_sub(last_test.map_or(Duration::ZERO, |t| t.elapsed()));
+                    let left =
+                        every.saturating_sub(last_test.map_or(Duration::ZERO, |t| t.elapsed()));
                     wait = left.clamp(Duration::from_secs(5), Duration::from_secs(120));
                 }
             } else {
@@ -3401,14 +3876,22 @@ impl Engine {
                 if let Some(g) = st.custom_groups.iter().find(|g| g.id == *id)
                     && let Some(strategy) = g.pick
                 {
-                    out.push(Picker { tag: tag.clone(), strategy, region: g.region.clone() });
+                    out.push(Picker {
+                        tag: tag.clone(),
+                        strategy,
+                        region: g.region.clone(),
+                    });
                 }
             }
             for (tag, id) in &st.meta.rule_groups {
                 if let Some(p) = st.providers.iter().find(|p| p.id == *id)
                     && let Some(strategy) = p.pick
                 {
-                    out.push(Picker { tag: tag.clone(), strategy, region: p.region.clone() });
+                    out.push(Picker {
+                        tag: tag.clone(),
+                        strategy,
+                        region: p.region.clone(),
+                    });
                 }
             }
         });
@@ -3435,24 +3918,40 @@ impl Engine {
         let picked: Vec<String> = self.with(|st| {
             members
                 .iter()
-                .filter(|m| st.countries.get(*m).is_some_and(|c| c.code.eq_ignore_ascii_case(region)))
+                .filter(|m| {
+                    st.countries
+                        .get(*m)
+                        .is_some_and(|c| c.code.eq_ignore_ascii_case(region))
+                })
                 .cloned()
                 .collect()
         });
-        if picked.is_empty() { members.to_vec() } else { picked }
+        if picked.is_empty() {
+            members.to_vec()
+        } else {
+            picked
+        }
     }
 
     /// Whether the group's node still answers. A group on something other
     /// than a node (a rule-set group starting on Proxy) needs a pick.
     async fn auto_current_alive(&self, tag: &str, members: &[String]) -> bool {
         let api = self.api();
-        let Some(now) = api.proxies().await.ok().and_then(|p| p.get(tag).and_then(|g| g.now.clone())) else {
+        let Some(now) = api
+            .proxies()
+            .await
+            .ok()
+            .and_then(|p| p.get(tag).and_then(|g| g.now.clone()))
+        else {
             return false;
         };
         if !members.contains(&now) {
             return false;
         }
-        let d = api.delay(&now, &self.settings().urltest_url, DELAY_TIMEOUT_MS).await.ok();
+        let d = api
+            .delay(&now, &self.settings().urltest_url, DELAY_TIMEOUT_MS)
+            .await
+            .ok();
         self.with(|s| s.delays.insert(now, d));
         self.emit(Event::Delays);
         d.is_some()
@@ -3460,22 +3959,42 @@ impl Engine {
 
     /// Chooses a group's node from the latest measurements, per mode.
     /// Returns when it ran speed tests (the bandwidth mode's clock).
-    async fn pick_auto(self: &Arc<Self>, picker: &Picker, members: &[String], last_bandwidth: Option<Instant>) -> Option<Instant> {
+    async fn pick_auto(
+        self: &Arc<Self>,
+        picker: &Picker,
+        members: &[String],
+        last_bandwidth: Option<Instant>,
+    ) -> Option<Instant> {
         let api = self.api();
         let candidates = self.auto_candidates(members, &picker.region);
-        let now = api.proxies().await.ok().and_then(|p| p.get(&picker.tag).and_then(|g| g.now.clone()));
+        let now = api
+            .proxies()
+            .await
+            .ok()
+            .and_then(|p| p.get(&picker.tag).and_then(|g| g.now.clone()));
         let delay = |name: &str| self.with(|st| st.delays.get(name).copied().flatten());
         // Reachable candidates, in list order.
-        let alive: Vec<(String, u32)> = candidates.iter().filter_map(|m| delay(m).map(|d| (m.clone(), d))).collect();
+        let alive: Vec<(String, u32)> = candidates
+            .iter()
+            .filter_map(|m| delay(m).map(|d| (m.clone(), d)))
+            .collect();
         let Some(best) = alive.iter().min_by_key(|(_, d)| *d).cloned() else {
             // Nothing answered: leave the current node rather than guess.
             return None;
         };
         let mut tested = None;
-        let current = now.clone().filter(|n| candidates.contains(n)).and_then(|n| delay(&n).map(|d| (n, d)));
+        let current = now
+            .clone()
+            .filter(|n| candidates.contains(n))
+            .and_then(|n| delay(&n).map(|d| (n, d)));
         // Moving costs nothing for open connections (they stay), but only a
         // clear gain is worth reshuffling new ones.
-        let keep_within = |tolerance: u32| current.clone().filter(|(_, d)| *d <= best.1 + tolerance).map(|(n, _)| n);
+        let keep_within = |tolerance: u32| {
+            current
+                .clone()
+                .filter(|(_, d)| *d <= best.1 + tolerance)
+                .map(|(n, _)| n)
+        };
         let pick = match picker.strategy {
             AutoStrategy::Quickest => keep_within(50).unwrap_or_else(|| best.0.clone()),
             AutoStrategy::Steady => keep_within(300).unwrap_or_else(|| best.0.clone()),
@@ -3483,7 +4002,8 @@ impl Engine {
             AutoStrategy::Bandwidth => {
                 // Speed tests cost data (about 25 MB a round): every 6 hours,
                 // or when the node in use is gone or outside the region.
-                let stale = last_bandwidth.is_none_or(|t| t.elapsed() >= Duration::from_secs(6 * 3600));
+                let stale =
+                    last_bandwidth.is_none_or(|t| t.elapsed() >= Duration::from_secs(6 * 3600));
                 match current.clone() {
                     Some((n, _)) if !stale => n,
                     _ => {
@@ -3497,7 +4017,10 @@ impl Engine {
                                 st.real_delays.insert(m.clone(), r.latency_ms);
                             });
                             self.emit(Event::Proxies);
-                            if let Some(bps) = r.bytes_per_sec.filter(|b| fastest.as_ref().is_none_or(|(_, top)| b > top)) {
+                            if let Some(bps) = r
+                                .bytes_per_sec
+                                .filter(|b| fastest.as_ref().is_none_or(|(_, top)| b > top))
+                            {
                                 fastest = Some((m.clone(), bps));
                             }
                         }
@@ -3508,7 +4031,10 @@ impl Engine {
             }
         };
         if now.as_deref() != Some(pick.as_str()) && api.select(&picker.tag, &pick).await.is_ok() {
-            self.log_app(LogLevel::Info, format!("{} ({:?}) → {pick}", picker.tag, picker.strategy));
+            self.log_app(
+                LogLevel::Info,
+                format!("{} ({:?}) → {pick}", picker.tag, picker.strategy),
+            );
         }
         tested
     }
@@ -3523,7 +4049,8 @@ impl Engine {
     /// "up to date" and failures.
     pub fn check_for_update(self: &Arc<Self>, manual: bool) {
         let this = self.clone();
-        self.rt.spawn(async move { this.check_update_async(manual).await });
+        self.rt
+            .spawn(async move { this.check_update_async(manual).await });
     }
 
     async fn check_update_async(self: &Arc<Self>, manual: bool) {
@@ -3533,7 +4060,9 @@ impl Engine {
         self.emit(Event::Update);
         let mut result = Err(anyhow!("no route"));
         for route in self.routes() {
-            let Ok(client) = fetch::client(&route, Duration::from_secs(20), "BoxPilot") else { continue };
+            let Ok(client) = fetch::client(&route, Duration::from_secs(20), "BoxPilot") else {
+                continue;
+            };
             result = update::latest(&client).await;
             if result.is_ok() {
                 break;
@@ -3548,7 +4077,10 @@ impl Engine {
                 });
                 self.emit(Event::Update);
                 if manual {
-                    self.notice(NoticeKind::Warning, Msg::new("notice.update_failed").arg(format!("{e:#}")));
+                    self.notice(
+                        NoticeKind::Warning,
+                        Msg::new("notice.update_failed").arg(format!("{e:#}")),
+                    );
                 }
                 return;
             }
@@ -3573,29 +4105,47 @@ impl Engine {
         if !manual && release.asset.is_some() && self.settings().update_mode == UpdateMode::Auto {
             self.install_update_async().await;
         } else {
-            self.notice(NoticeKind::Info, Msg::new("notice.update_available").arg(&release.version));
+            self.notice(
+                NoticeKind::Info,
+                Msg::new("notice.update_available").arg(&release.version),
+            );
         }
     }
 
     /// Downloads the latest release for this platform and swaps it in.
     pub fn install_update(self: &Arc<Self>) {
         let this = self.clone();
-        self.rt.spawn(async move { this.install_update_async().await });
+        self.rt
+            .spawn(async move { this.install_update_async().await });
     }
 
     async fn install_update_async(self: &Arc<Self>) {
-        let Some(release) = self.with(|s| s.update.latest.clone()) else { return };
-        let Some(asset) = release.asset.clone() else { return };
+        let Some(release) = self.with(|s| s.update.latest.clone()) else {
+            return;
+        };
+        let Some(asset) = release.asset.clone() else {
+            return;
+        };
         if self.with(|s| std::mem::replace(&mut s.update.installing, true)) {
             return;
         }
         self.emit(Event::Update);
-        self.log_app(LogLevel::Info, format!("downloading BoxPilot {}", release.version));
+        self.log_app(
+            LogLevel::Info,
+            format!("downloading BoxPilot {}", release.version),
+        );
         let result: Result<PathBuf> = async {
-            let response = self.download_response(&asset.url, Duration::from_secs(600)).await?;
-            let file = crate::archive::download(response, asset.size, asset.digest.as_deref(), |_, _| {}).await?;
+            let response = self
+                .download_response(&asset.url, Duration::from_secs(600))
+                .await?;
+            let file =
+                crate::archive::download(response, asset.size, asset.digest.as_deref(), |_, _| {})
+                    .await?;
             let version = release.version.clone();
-            tokio::task::spawn_blocking(move || update::install_archive(file, &asset.name, &version)).await?
+            tokio::task::spawn_blocking(move || {
+                update::install_archive(file, &asset.name, &version)
+            })
+            .await?
         }
         .await;
         self.with(|s| {
@@ -3611,12 +4161,25 @@ impl Engine {
         self.emit(Event::Update);
         match result {
             Ok(path) => {
-                self.log_app(LogLevel::Info, format!("BoxPilot {} installed at {}", release.version, path.display()));
-                self.notice(NoticeKind::Success, Msg::new("notice.update_installed").arg(&release.version));
+                self.log_app(
+                    LogLevel::Info,
+                    format!(
+                        "BoxPilot {} installed at {}",
+                        release.version,
+                        path.display()
+                    ),
+                );
+                self.notice(
+                    NoticeKind::Success,
+                    Msg::new("notice.update_installed").arg(&release.version),
+                );
             }
             Err(e) => {
                 self.log_app(LogLevel::Warn, format!("update failed: {e:#}"));
-                self.notice(NoticeKind::Error, Msg::new("notice.update_failed").arg(format!("{e:#}")));
+                self.notice(
+                    NoticeKind::Error,
+                    Msg::new("notice.update_failed").arg(format!("{e:#}")),
+                );
             }
         }
     }
@@ -3649,7 +4212,8 @@ impl Engine {
     /// GeoIP lookup of the server address for the rest.
     pub fn refresh_countries(self: &Arc<Self>) {
         let this = self.clone();
-        self.rt.spawn(async move { this.refresh_countries_async().await });
+        self.rt
+            .spawn(async move { this.refresh_countries_async().await });
     }
 
     async fn refresh_countries_async(self: &Arc<Self>) {
@@ -3659,7 +4223,13 @@ impl Engine {
         for (tag, host) in geo::servers(&self.current_config_json()) {
             match geo::from_name(&tag) {
                 Some(code) => {
-                    named.insert(tag, geo::Country { code: code.to_string(), origin: geo::Origin::Name });
+                    named.insert(
+                        tag,
+                        geo::Country {
+                            code: code.to_string(),
+                            origin: geo::Origin::Name,
+                        },
+                    );
                 }
                 None => pending.push((tag, host)),
             }
@@ -3704,7 +4274,12 @@ impl Engine {
             .filter_map(|(host, ip)| async move { ip.map(|ip| (host, ip)) })
             .collect()
             .await;
-        let ips: Vec<IpAddr> = resolved.values().copied().collect::<HashSet<_>>().into_iter().collect();
+        let ips: Vec<IpAddr> = resolved
+            .values()
+            .copied()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
         let codes = match tokio::task::spawn_blocking(move || geo::lookup(&db, &ips)).await {
             Ok(Ok(codes)) => codes,
             Ok(Err(e)) => {
@@ -3719,9 +4294,18 @@ impl Engine {
             for (tag, host) in &pending {
                 let ip = resolved.get(host);
                 match (ip, ip.and_then(|ip| codes.get(ip))) {
-                    _ if s.exit_checked.get(tag).is_some_and(|(_, at)| at.elapsed() < EXIT_REUSE) => {}
+                    _ if s
+                        .exit_checked
+                        .get(tag)
+                        .is_some_and(|(_, at)| at.elapsed() < EXIT_REUSE) => {}
                     (Some(ip), Some(code)) if !geo::needs_exit_check(ip) => {
-                        s.countries.insert(tag.clone(), geo::Country { code: code.clone(), origin: geo::Origin::Ip(*ip) });
+                        s.countries.insert(
+                            tag.clone(),
+                            geo::Country {
+                                code: code.clone(),
+                                origin: geo::Origin::Ip(*ip),
+                            },
+                        );
                     }
                     _ => unsure.push(tag.clone()),
                 }
@@ -3733,8 +4317,12 @@ impl Engine {
         // A region filter may now match different nodes.
         let regional = !self.settings().auto_region.is_empty()
             || self.with(|s| {
-                s.providers.iter().any(|p| p.own_group && p.pick.is_some() && !p.region.is_empty())
-                    || s.custom_groups.iter().any(|g| g.own_group && g.pick.is_some() && !g.region.is_empty())
+                s.providers
+                    .iter()
+                    .any(|p| p.own_group && p.pick.is_some() && !p.region.is_empty())
+                    || s.custom_groups
+                        .iter()
+                        .any(|g| g.own_group && g.pick.is_some() && !g.region.is_empty())
             });
         if regional {
             self.wake_auto.notify_one();
@@ -3765,18 +4353,24 @@ impl Engine {
                             if !this.status().is_running() {
                                 return;
                             }
-                            let Some(lease) = this.probe_pool.acquire().await else { return };
+                            let Some(lease) = this.probe_pool.acquire().await else {
+                                return;
+                            };
                             if api.select(&lease.tag(), &tag).await.is_err() {
                                 return;
                             }
                             geo::exit_country(&lease.proxy_url(port))
                                 .await
-                                .map(|(ip, code)| geo::Country { code, origin: geo::Origin::Exit(ip) })
+                                .map(|(ip, code)| geo::Country {
+                                    code,
+                                    origin: geo::Origin::Exit(ip),
+                                })
                         }
                     };
                     if let Some(c) = country {
                         this.with(|s| {
-                            s.exit_checked.insert(tag.clone(), (c.clone(), Instant::now()));
+                            s.exit_checked
+                                .insert(tag.clone(), (c.clone(), Instant::now()));
                             s.countries.insert(tag, c);
                         });
                         this.emit(Event::Proxies);
@@ -3789,7 +4383,10 @@ impl Engine {
     /// Downloads the GeoIP database when missing or older than 30 days; a
     /// stale copy is still used when the download fails.
     async fn ensure_geoip_db(&self, path: &Path) -> Result<()> {
-        let age = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        let age = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok());
         if age.is_some_and(|a| a < Duration::from_secs(30 * 86400)) {
             return Ok(());
         }
@@ -3829,7 +4426,9 @@ impl Engine {
         let dir = self.rules_dir();
         let _ = std::fs::create_dir_all(&dir);
         for id in ids {
-            let Some(p) = self.with(|s| s.providers.iter().find(|x| x.id == id).cloned()) else { continue };
+            let Some(p) = self.with(|s| s.providers.iter().find(|x| x.id == id).cloned()) else {
+                continue;
+            };
             if !self.with(|s| s.updating.insert(id.clone())) {
                 continue;
             }
@@ -3839,18 +4438,26 @@ impl Engine {
                 let _save = crate::lock(&self.list_save);
                 self.with(|s| -> Result<()> {
                     let mut next = s.providers.clone();
-                    let x = next.iter_mut().find(|x| x.id == id).context("rule provider removed")?;
-                    anyhow::ensure!(x.source == p.source && x.format == p.format, "rule provider changed during download");
+                    let x = next
+                        .iter_mut()
+                        .find(|x| x.id == id)
+                        .context("rule provider removed")?;
+                    anyhow::ensure!(
+                        x.source == p.source && x.format == p.format,
+                        "rule provider changed during download"
+                    );
                     let old = crate::config::provider_file(&dir, x);
                     x.last_attempt = Some(now);
                     x.stored = Some(conv.format);
                     x.last_update = Some(now);
                     x.last_error = None;
                     x.rule_count = conv.rule_count;
-                    let path = crate::config::provider_file(&dir, x).context("missing rule-set format")?;
+                    let path =
+                        crate::config::provider_file(&dir, x).context("missing rule-set format")?;
                     self.store.save_rule_providers(&next)?;
                     if let Err(e) = crate::store::write_atomic(&path, &conv.bytes) {
-                        self.store.save_rule_providers(&s.providers)
+                        self.store
+                            .save_rule_providers(&s.providers)
                             .with_context(|| format!("restore rule provider index after {e:#}"))?;
                         return Err(e);
                     }
@@ -3866,12 +4473,23 @@ impl Engine {
             match result {
                 Ok(conv) => {
                     if conv.skipped > 0 {
-                        self.log_app(LogLevel::Warn, format!("{name}: skipped {} rules sing-box cannot use", conv.skipped));
+                        self.log_app(
+                            LogLevel::Warn,
+                            format!("{name}: skipped {} rules sing-box cannot use", conv.skipped),
+                        );
                     }
-                    self.log_app(LogLevel::Info, format!("rule-set {name}: {} rules", conv.rule_count));
+                    self.log_app(
+                        LogLevel::Info,
+                        format!("rule-set {name}: {} rules", conv.rule_count),
+                    );
                     ok += 1;
                     if !quiet {
-                        self.notice(NoticeKind::Success, Msg::new("notice.rules_updated").arg(&name).arg(conv.rule_count));
+                        self.notice(
+                            NoticeKind::Success,
+                            Msg::new("notice.rules_updated")
+                                .arg(&name)
+                                .arg(conv.rule_count),
+                        );
                     }
                 }
                 Err(e) => {
@@ -3885,7 +4503,10 @@ impl Engine {
                     self.save_providers();
                     self.log_app(LogLevel::Error, format!("rule-set {name}: {msg}"));
                     if !quiet {
-                        self.notice(NoticeKind::Error, Msg::new("notice.rules_failed").arg(&name).arg(&msg));
+                        self.notice(
+                            NoticeKind::Error,
+                            Msg::new("notice.rules_failed").arg(&name).arg(&msg),
+                        );
                     }
                 }
             }
@@ -3924,7 +4545,10 @@ impl Engine {
         // The mode is switched live through the API, so the start-up default
         // in the file may differ without the core needing a reload.
         let comparable = |mut v: Value| {
-            if let Some(api) = v.pointer_mut("/experimental/clash_api").and_then(Value::as_object_mut) {
+            if let Some(api) = v
+                .pointer_mut("/experimental/clash_api")
+                .and_then(Value::as_object_mut)
+            {
                 api.remove("default_mode");
             }
             v
@@ -3970,9 +4594,14 @@ impl Engine {
                     // Auto (and a rule-set group set to pick) is a selector for
                     // sing-box, but BoxPilot picks for it.
                     kind: if p.name == crate::config::TAG_AUTO
-                        || meta.rule_groups.get(&p.name).is_some_and(|id| s.providers.iter().any(|x| x.id == *id && x.pick.is_some()))
-                        || meta.custom_rule_groups.get(&p.name).is_some_and(|id| s.custom_groups.iter().any(|x| x.id == *id && x.pick.is_some()))
-                    {
+                        || meta.rule_groups.get(&p.name).is_some_and(|id| {
+                            s.providers.iter().any(|x| x.id == *id && x.pick.is_some())
+                        })
+                        || meta.custom_rule_groups.get(&p.name).is_some_and(|id| {
+                            s.custom_groups
+                                .iter()
+                                .any(|x| x.id == *id && x.pick.is_some())
+                        }) {
                         "URLTest".to_string()
                     } else {
                         p.kind.clone()
@@ -4020,7 +4649,8 @@ impl Engine {
         });
         if let Some(tag) = tag {
             let this = self.clone();
-            self.rt.spawn(async move { this.check_exits(vec![tag]).await });
+            self.rt
+                .spawn(async move { this.check_exits(vec![tag]).await });
         }
     }
 
@@ -4036,7 +4666,12 @@ impl Engine {
         self.emit(Event::Proxies);
         self.rt.spawn(async move {
             if let Err(e) = this.api().select(&group, &name).await {
-                this.notice(NoticeKind::Error, Msg::new("notice.select_failed").arg(&name).arg(format!("{e:#}")));
+                this.notice(
+                    NoticeKind::Error,
+                    Msg::new("notice.select_failed")
+                        .arg(&name)
+                        .arg(format!("{e:#}")),
+                );
             }
             let _ = this.refresh_proxies_async().await;
         });
@@ -4058,7 +4693,12 @@ impl Engine {
     /// URL-test latency through the core, 32 at a time; the badges show
     /// "testing" and fill in as results arrive.
     async fn measure_delays(&self, names: Vec<String>) {
-        let names: Vec<String> = self.with(|s| names.into_iter().filter(|n| s.testing.insert(n.clone())).collect());
+        let names: Vec<String> = self.with(|s| {
+            names
+                .into_iter()
+                .filter(|n| s.testing.insert(n.clone()))
+                .collect()
+        });
         if names.is_empty() {
             return;
         }
@@ -4129,7 +4769,9 @@ impl Engine {
     pub fn check_core_update(self: &Arc<Self>) {
         let this = self.clone();
         self.rt.spawn(async move {
-            let Ok(_guard) = this.core_install.try_lock() else { return };
+            let Ok(_guard) = this.core_install.try_lock() else {
+                return;
+            };
             this.set_download(CoreDownloadState::Checking);
             this.refresh_core_version().await;
             match this.find_release().await {
@@ -4161,12 +4803,17 @@ impl Engine {
     pub fn install_core(self: &Arc<Self>) {
         let this = self.clone();
         self.rt.spawn(async move {
-            let Ok(_guard) = this.core_install.try_lock() else { return };
+            let Ok(_guard) = this.core_install.try_lock() else {
+                return;
+            };
             if let Err(e) = this.install_core_async().await {
                 let msg = format!("{e:#}");
                 this.log_app(LogLevel::Error, format!("core download failed: {msg}"));
                 this.set_download(CoreDownloadState::Failed(msg.clone()));
-                this.notice(NoticeKind::Error, Msg::new("notice.core_download_failed").arg(&msg));
+                this.notice(
+                    NoticeKind::Error,
+                    Msg::new("notice.core_download_failed").arg(&msg),
+                );
             }
         });
     }
@@ -4193,11 +4840,21 @@ impl Engine {
         let dest = self.paths().core_dir.clone();
         let stage_dir = dest.clone();
         let name = release.asset_name.clone();
-        let staged = tokio::task::spawn_blocking(move || core_download::stage_archive(&name, data, &stage_dir)).await??;
+        let staged = tokio::task::spawn_blocking(move || {
+            core_download::stage_archive(&name, data, &stage_dir)
+        })
+        .await??;
         let candidate = staged.path().join(core_download::transaction::BINARY);
         let (version, full) = process::detect_version_full(&candidate).await?;
-        anyhow::ensure!(full == release.version.trim_start_matches('v'), "downloaded core reports {full}, expected {}", release.version);
-        anyhow::ensure!(version >= CoreVersion::MIN_SUPPORTED, "unsupported downloaded core {full}");
+        anyhow::ensure!(
+            full == release.version.trim_start_matches('v'),
+            "downloaded core reports {full}, expected {}",
+            release.version
+        );
+        anyhow::ensure!(
+            version >= CoreVersion::MIN_SUPPORTED,
+            "unsupported downloaded core {full}"
+        );
         let mut slot = self.proc.lock().await;
         let was_running = slot.is_some();
         let old_path = self.settings().core_path;
@@ -4210,28 +4867,38 @@ impl Engine {
             tx.replace(staged.path())?;
             if start_new {
                 let installed = self.paths().default_core_path();
-                self.start_with_core(&mut slot, Some((&installed, version))).await?;
+                self.start_with_core(&mut slot, Some((&installed, version)))
+                    .await?;
             }
             let _commit = crate::lock(&self.settings_commit);
             let mut settings = self.settings();
-            anyhow::ensure!(settings.core_path == old_path, "core selection changed during installation");
+            anyhow::ensure!(
+                settings.core_path == old_path,
+                "core selection changed during installation"
+            );
             if !old_path.is_empty() {
                 settings.core_path.clear();
                 self.store.save_settings(&settings)?;
                 self.with(|s| s.settings.core_path.clear());
             }
             tx.commit()
-        }.await;
+        }
+        .await;
         if let Err(err) = result {
             if slot.is_some() {
                 self.stop_locked(&mut slot, false).await;
             }
             tx.rollback(|previous| self.restore_core_selection(previous))
-                .with_context(|| format!("install failed ({err:#}); could not restore previous core"))?;
+                .with_context(|| {
+                    format!("install failed ({err:#}); could not restore previous core")
+                })?;
             self.refresh_core_version().await;
             if was_running {
-                self.start_locked(&mut slot).await
-                    .with_context(|| format!("install failed ({err:#}); previous core restored but could not restart"))?;
+                self.start_locked(&mut slot).await.with_context(|| {
+                    format!(
+                        "install failed ({err:#}); previous core restored but could not restart"
+                    )
+                })?;
             }
             return Err(err);
         }
@@ -4242,12 +4909,17 @@ impl Engine {
         self.emit(Event::CoreInfo);
         self.emit(Event::Settings);
         self.set_download(CoreDownloadState::UpToDate(full.clone()));
-        self.notice(NoticeKind::Success, Msg::new("notice.core_installed").arg(&full));
+        self.notice(
+            NoticeKind::Success,
+            Msg::new("notice.core_installed").arg(&full),
+        );
         Ok(())
     }
 
     fn restore_core_selection(&self, previous: &str) -> Result<()> {
-        if previous.is_empty() { return Ok(()); }
+        if previous.is_empty() {
+            return Ok(());
+        }
         let _commit = crate::lock(&self.settings_commit);
         let mut settings = self.settings();
         if settings.core_path.is_empty() {
@@ -4261,13 +4933,18 @@ impl Engine {
 }
 
 fn same_subscription_request(a: &Subscription, b: &Subscription) -> bool {
-    a.url == b.url && a.user_agent == b.user_agent && a.update_via == b.update_via
-        && a.include == b.include && a.exclude == b.exclude
+    a.url == b.url
+        && a.user_agent == b.user_agent
+        && a.update_via == b.update_via
+        && a.include == b.include
+        && a.exclude == b.exclude
 }
 
 fn subscription_routes(via: UpdateVia, running: bool, proxy: Route) -> Result<Vec<Route>> {
     match (via, running) {
-        (UpdateVia::Proxy, false) => bail!("subscription requires the proxy; start the core to refresh"),
+        (UpdateVia::Proxy, false) => {
+            bail!("subscription requires the proxy; start the core to refresh")
+        }
         (UpdateVia::Proxy, true) => Ok(vec![proxy]),
         (UpdateVia::Auto, true) => Ok(vec![proxy, Route::Direct]),
         _ => Ok(vec![Route::Direct]),
@@ -4279,34 +4956,60 @@ mod tests {
     use super::*;
 
     fn group(name: &str, now: &str) -> ProxyGroup {
-        ProxyGroup { name: name.into(), kind: "Selector".into(), now: now.into(), members: Vec::new() }
+        ProxyGroup {
+            name: name.into(),
+            kind: "Selector".into(),
+            now: now.into(),
+            members: Vec::new(),
+        }
     }
 
     #[test]
     fn proxy_only_subscriptions_never_fall_back_to_direct() {
         let proxy = Route::Proxy("http://localhost:7890".into());
         assert!(subscription_routes(UpdateVia::Proxy, false, proxy.clone()).is_err());
-        assert_eq!(subscription_routes(UpdateVia::Proxy, true, proxy.clone()).unwrap(), [proxy.clone()]);
-        assert_eq!(subscription_routes(UpdateVia::Auto, true, proxy.clone()).unwrap(), [proxy.clone(), Route::Direct]);
-        assert_eq!(subscription_routes(UpdateVia::Auto, false, proxy).unwrap(), [Route::Direct]);
+        assert_eq!(
+            subscription_routes(UpdateVia::Proxy, true, proxy.clone()).unwrap(),
+            [proxy.clone()]
+        );
+        assert_eq!(
+            subscription_routes(UpdateVia::Auto, true, proxy.clone()).unwrap(),
+            [proxy.clone(), Route::Direct]
+        );
+        assert_eq!(
+            subscription_routes(UpdateVia::Auto, false, proxy).unwrap(),
+            [Route::Direct]
+        );
     }
 
     #[test]
     fn subscription_diagnostics_hide_credentials_and_back_off_after_failure() {
-        let mut sub = Subscription { url: "https://alice:secret@example.com/sub/token?k=secret".into(), ..Default::default() };
+        let mut sub = Subscription {
+            url: "https://alice:secret@example.com/sub/token?k=secret".into(),
+            ..Default::default()
+        };
         assert_eq!(sub.source_host(), "example.com");
-        assert_eq!(crate::model::redact_urls("failed: GET https://user:pw@example.com/token?k=abc timed out"),
-            "failed: GET [URL] timed out");
+        assert_eq!(
+            crate::model::redact_urls(
+                "failed: GET https://user:pw@example.com/token?k=abc timed out"
+            ),
+            "failed: GET [URL] timed out"
+        );
         sub.name = sub.url.clone();
         assert_eq!(sub.display_name(), "example.com");
         sub.url = "not-a-url-secret".into();
         assert_eq!(sub.source_host(), "subscription");
-        let skipped = parse_subscription("vless://sensitive-token@invalid").unwrap().skipped;
+        let skipped = parse_subscription("vless://sensitive-token@invalid")
+            .unwrap()
+            .skipped;
         assert!(!skipped.is_empty());
         assert!(!skipped.join(" ").contains("sensitive-token"));
         let sub = Subscription {
-            url: "https://example.com".into(), last_update: Some(100), last_attempt: Some(100_000),
-            last_error: Some("proxy unavailable".into()), ..Default::default()
+            url: "https://example.com".into(),
+            last_update: Some(100),
+            last_attempt: Some(100_000),
+            last_error: Some("proxy unavailable".into()),
+            ..Default::default()
         };
         assert!(sub.next_due().unwrap() > 100_000);
     }
@@ -4316,33 +5019,61 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for delete in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let (engine, _rx) = Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
+            let (engine, _rx) =
+                Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let sub = Subscription {
-                id: "active".into(), url: format!("http://{}", listener.local_addr().unwrap()),
-                update_via: UpdateVia::Direct, ..Default::default()
+                id: "active".into(),
+                url: format!("http://{}", listener.local_addr().unwrap()),
+                update_via: UpdateVia::Direct,
+                ..Default::default()
             };
             engine.with(|s| s.subs.push(sub.clone()));
             let worker = engine.clone();
             let refresh = tokio::spawn(async move { worker.update_one("active", true).await });
-            let (mut conn, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await.unwrap().unwrap();
+            let (mut conn, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
             let mut request = [0; 512];
             conn.read(&mut request).await.unwrap();
             if delete {
                 engine.remove_subscription("active");
             } else {
-                engine.save_subscription(Subscription {
-                    url: "https://example.com/new".into(), update_via: UpdateVia::Proxy, ..sub
-                }, None).unwrap();
+                engine
+                    .save_subscription(
+                        Subscription {
+                            url: "https://example.com/new".into(),
+                            update_via: UpdateVia::Proxy,
+                            ..sub
+                        },
+                        None,
+                    )
+                    .unwrap();
             }
             let body = "socks5://127.0.0.1:1#stale";
-            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
             conn.write_all(response.as_bytes()).await.unwrap();
-            assert!(!tokio::time::timeout(Duration::from_secs(10), refresh).await.unwrap().unwrap());
+            assert!(
+                !tokio::time::timeout(Duration::from_secs(10), refresh)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            );
             assert!(engine.nodes("active").is_empty());
             assert!(engine.store.load_raw("active").is_none());
             if !delete {
-                assert!(engine.subscription("active").unwrap().last_error.unwrap().contains("proxy"));
+                assert!(
+                    engine
+                        .subscription("active")
+                        .unwrap()
+                        .last_error
+                        .unwrap()
+                        .contains("proxy")
+                );
             }
         }
     }
@@ -4351,10 +5082,13 @@ mod tests {
     async fn failed_subscription_commit_keeps_active_nodes_and_last_update() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let dir = tempfile::tempdir().unwrap();
-        let (engine, _rx) = Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
+        let (engine, _rx) =
+            Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let old = "socks5://127.0.0.1:1#previous";
-        let id = engine.add_subscription(Subscription::default(), Some(old.into())).unwrap();
+        let id = engine
+            .add_subscription(Subscription::default(), Some(old.into()))
+            .unwrap();
         engine.with(|s| {
             let sub = &mut s.subs[0];
             sub.url = format!("http://{}", listener.local_addr().unwrap());
@@ -4369,7 +5103,16 @@ mod tests {
             let mut request = [0; 512];
             stream.read(&mut request).await.unwrap();
             let body = "socks5://127.0.0.1:2#new";
-            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
         });
         assert!(!engine.update_one(&id, false).await);
         response.await.unwrap();
@@ -4385,15 +5128,21 @@ mod tests {
     #[tokio::test]
     async fn unwritable_indexes_prevent_subscription_and_rule_commits() {
         let dir = tempfile::tempdir().unwrap();
-        let (engine, mut rx) = Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
+        let (engine, mut rx) =
+            Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
         let old = "socks5://127.0.0.1:1#previous";
-        let id = engine.add_subscription(Subscription::default(), Some(old.into())).unwrap();
+        let id = engine
+            .add_subscription(Subscription::default(), Some(old.into()))
+            .unwrap();
         let mut sub = engine.subscription(&id).unwrap();
         let index = engine.paths().subs_file();
         std::fs::rename(&index, index.with_extension("backup")).unwrap();
         std::fs::create_dir(&index).unwrap();
         let raw = "socks5://127.0.0.1:2#new";
-        let fetched = fetch::Fetched { body: raw.into(), ..Default::default() };
+        let fetched = fetch::Fetched {
+            body: raw.into(),
+            ..Default::default()
+        };
         let nodes = engine.process_content(&sub, raw).unwrap();
         assert!(!engine.finish_subscription_update(&sub, Ok((fetched, nodes)), false));
         sub.name = "edited".into();
@@ -4405,7 +5154,11 @@ mod tests {
 
         let source = dir.path().join("updates.list");
         std::fs::write(&source, "DOMAIN-SUFFIX,example.org").unwrap();
-        let p = RuleProvider { id: "p".into(), source: source.to_str().unwrap().into(), ..Default::default() };
+        let p = RuleProvider {
+            id: "p".into(),
+            source: source.to_str().unwrap().into(),
+            ..Default::default()
+        };
         engine.with(|s| s.providers.push(p.clone()));
         std::fs::create_dir(engine.paths().rules_file()).unwrap();
         assert_eq!(engine.update_providers(vec![p.id.clone()], false).await, 0);
@@ -4419,12 +5172,15 @@ mod tests {
     #[tokio::test]
     async fn failed_rule_conversion_write_keeps_previous_rule_file() {
         let dir = tempfile::tempdir().unwrap();
-        let (engine, _rx) = Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
+        let (engine, _rx) =
+            Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
         let source = dir.path().join("rule.srs");
         std::fs::write(&source, b"SRS body").unwrap();
         let p = RuleProvider {
-            id: "provider".into(), source: source.to_str().unwrap().into(),
-            stored: Some(rules::RuleFormat::SingBoxSource), ..Default::default()
+            id: "provider".into(),
+            source: source.to_str().unwrap().into(),
+            stored: Some(rules::RuleFormat::SingBoxSource),
+            ..Default::default()
         };
         let rules_dir = engine.rules_dir();
         std::fs::create_dir_all(&rules_dir).unwrap();
@@ -4432,7 +5188,12 @@ mod tests {
         std::fs::write(&old, "previous").unwrap();
         std::fs::create_dir(old.with_extension("srs")).unwrap();
         engine.with(|s| s.providers.push(p));
-        assert_eq!(engine.update_providers(vec!["provider".into()], false).await, 0);
+        assert_eq!(
+            engine
+                .update_providers(vec!["provider".into()], false)
+                .await,
+            0
+        );
         assert_eq!(std::fs::read(old).unwrap(), b"previous");
         assert!(engine.rule_providers()[0].last_error.is_some());
     }
@@ -4441,26 +5202,44 @@ mod tests {
     fn current_node_follows_groups() {
         let groups = [group("Proxy", "Auto"), group("Auto", "HK 01")];
         assert_eq!(current_node(&groups).as_deref(), Some("HK 01"));
-        assert_eq!(current_node(&[group("Proxy", "JP 02")]).as_deref(), Some("JP 02"));
+        assert_eq!(
+            current_node(&[group("Proxy", "JP 02")]).as_deref(),
+            Some("JP 02")
+        );
     }
 
     #[test]
     fn current_node_skips_builtins_and_unresolved_groups() {
         assert_eq!(current_node(&[group("Proxy", "direct")]), None);
-        assert_eq!(current_node(&[group("Proxy", "Auto"), group("Auto", "")]), None);
+        assert_eq!(
+            current_node(&[group("Proxy", "Auto"), group("Auto", "")]),
+            None
+        );
         assert_eq!(current_node(&[]), None);
         // A loop stops instead of spinning, and is not a node.
-        assert_eq!(current_node(&[group("Proxy", "A"), group("A", "Proxy")]), None);
+        assert_eq!(
+            current_node(&[group("Proxy", "A"), group("A", "Proxy")]),
+            None
+        );
     }
 
     #[test]
     fn rule_profiles_preserve_custom_and_manual_rules() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dir = std::env::temp_dir().join(format!("bp-eng-rules-{}", new_id()));
-        let (engine, _rx) = Engine::with_paths(rt.handle().clone(), Paths::at(dir.clone())).unwrap();
+        let (engine, _rx) =
+            Engine::with_paths(rt.handle().clone(), Paths::at(dir.clone())).unwrap();
 
         // Add a structured custom rule and a manual (non-preset) rule-set.
-        assert!(engine.add_structured_custom_rule(rules::CustomRuleKind::DomainSuffix, "https://sub.corp.test/login", "direct").unwrap());
+        assert!(
+            engine
+                .add_structured_custom_rule(
+                    rules::CustomRuleKind::DomainSuffix,
+                    "https://sub.corp.test/login",
+                    "direct"
+                )
+                .unwrap()
+        );
         engine.save_rule_provider(RuleProvider {
             name: "Manual Corp".into(),
             source: "https://example.com/corp.list".into(),
@@ -4470,9 +5249,17 @@ mod tests {
 
         // Apply Daily profile -> preset providers appear, custom rule & manual provider stay intact.
         engine.apply_rule_profile(rules::RuleProfile::Daily);
-        assert_eq!(engine.active_rule_profile(), Some(rules::RuleProfile::Daily));
+        assert_eq!(
+            engine.active_rule_profile(),
+            Some(rules::RuleProfile::Daily)
+        );
         assert!(engine.has_service_preset("ai"));
-        assert!(engine.rule_providers().iter().any(|p| p.name == "Manual Corp"));
+        assert!(
+            engine
+                .rule_providers()
+                .iter()
+                .any(|p| p.name == "Manual Corp")
+        );
         let custom = engine.custom_rules_parsed();
         assert_eq!(custom.len(), 1);
         assert_eq!(custom[0].value, "corp.test");
@@ -4480,11 +5267,19 @@ mod tests {
 
         // Switch to DirectFirst -> old presets swapped, final_direct toggled, custom & manual preserved.
         engine.apply_rule_profile(rules::RuleProfile::DirectFirst);
-        assert_eq!(engine.active_rule_profile(), Some(rules::RuleProfile::DirectFirst));
+        assert_eq!(
+            engine.active_rule_profile(),
+            Some(rules::RuleProfile::DirectFirst)
+        );
         assert!(engine.settings().final_direct);
         assert!(!engine.settings().bypass_cn);
         assert!(engine.has_service_preset("overseas"));
-        assert!(engine.rule_providers().iter().any(|p| p.name == "Manual Corp"));
+        assert!(
+            engine
+                .rule_providers()
+                .iter()
+                .any(|p| p.name == "Manual Corp")
+        );
         assert_eq!(engine.custom_rules_parsed().len(), 1);
 
         // Toggle custom rule disabled & back, then remove.
@@ -4512,15 +5307,36 @@ mod tests {
     fn custom_rule_groups_crud_move_and_pick() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dir = std::env::temp_dir().join(format!("bp-eng-cg-{}", new_id()));
-        let (engine, _rx) = Engine::with_paths(rt.handle().clone(), Paths::at(dir.clone())).unwrap();
+        let (engine, _rx) =
+            Engine::with_paths(rt.handle().clone(), Paths::at(dir.clone())).unwrap();
 
-        let gid = engine.create_custom_rule_group("My AI".into(), "proxy".into(), true).unwrap();
+        let gid = engine
+            .create_custom_rule_group("My AI".into(), "proxy".into(), true)
+            .unwrap();
         assert_eq!(engine.custom_rule_groups().len(), 1);
-        assert!(engine.create_custom_rule_group("my ai".into(), "proxy".into(), true).is_err());
+        assert!(
+            engine
+                .create_custom_rule_group("my ai".into(), "proxy".into(), true)
+                .is_err()
+        );
 
         // Add rule ungrouped and another directly into My AI.
-        engine.add_structured_custom_rule_in_group(rules::CustomRuleKind::DomainSuffix, "top.test", "direct", None).unwrap();
-        engine.add_structured_custom_rule_in_group(rules::CustomRuleKind::DomainSuffix, "claude.ai", "proxy", Some(&gid)).unwrap();
+        engine
+            .add_structured_custom_rule_in_group(
+                rules::CustomRuleKind::DomainSuffix,
+                "top.test",
+                "direct",
+                None,
+            )
+            .unwrap();
+        engine
+            .add_structured_custom_rule_in_group(
+                rules::CustomRuleKind::DomainSuffix,
+                "claude.ai",
+                "proxy",
+                Some(&gid),
+            )
+            .unwrap();
 
         let parsed = engine.custom_rules_parsed();
         assert_eq!(parsed.len(), 2);
@@ -4528,20 +5344,35 @@ mod tests {
         assert_eq!(parsed[1].group.as_deref(), Some("My AI"));
 
         // Drag/move top.test into My AI -> inherits group target.
-        engine.move_custom_rule_to_group(parsed[0].line_index, Some(&gid)).unwrap();
+        engine
+            .move_custom_rule_to_group(parsed[0].line_index, Some(&gid))
+            .unwrap();
         let parsed = engine.custom_rules_parsed();
         assert!(parsed.iter().all(|r| r.group.as_deref() == Some("My AI")));
 
         // Rename My AI -> Work AI, set pick strategy + region.
-        engine.rename_custom_rule_group(&gid, "Work AI".into()).unwrap();
+        engine
+            .rename_custom_rule_group(&gid, "Work AI".into())
+            .unwrap();
         engine.set_custom_rule_group_pick(&gid, Some(AutoStrategy::Quickest), "JP");
         assert_eq!(engine.custom_rule_groups()[0].name, "Work AI");
         assert_eq!(engine.custom_rule_groups()[0].region, "JP");
-        assert!(engine.custom_rules_parsed().iter().all(|r| r.group.as_deref() == Some("Work AI")));
+        assert!(
+            engine
+                .custom_rules_parsed()
+                .iter()
+                .all(|r| r.group.as_deref() == Some("Work AI"))
+        );
 
         // Match tester hits CustomGroup layer.
         let m = engine.test_rule_match("claude.ai").unwrap();
-        assert_eq!(m.layer, rules::RuleMatchLayer::CustomGroup { id: gid.clone(), name: "Work AI".into() });
+        assert_eq!(
+            m.layer,
+            rules::RuleMatchLayer::CustomGroup {
+                id: gid.clone(),
+                name: "Work AI".into()
+            }
+        );
         assert_eq!(m.target, "Work AI");
 
         // Deleting the group rescues all rules back to Ungrouped cleanly.
@@ -4549,7 +5380,11 @@ mod tests {
         assert!(engine.custom_rule_groups().is_empty());
         let after = engine.custom_rules_parsed();
         assert_eq!(after.len(), 2);
-        assert!(after.iter().all(|r| r.group.is_none() && r.target == "proxy"));
+        assert!(
+            after
+                .iter()
+                .all(|r| r.group.is_none() && r.target == "proxy")
+        );
 
         drop(engine);
         let _ = std::fs::remove_dir_all(&dir);

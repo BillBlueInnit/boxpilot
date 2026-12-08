@@ -22,7 +22,9 @@ impl ProxyMode {
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|m| m.as_str().eq_ignore_ascii_case(s))
+        Self::ALL
+            .into_iter()
+            .find(|m| m.as_str().eq_ignore_ascii_case(s))
     }
 }
 
@@ -86,7 +88,8 @@ impl Language {
     pub fn from_locale(locale: &str) -> Language {
         let l = locale.to_ascii_lowercase().replace('_', "-");
         if l.starts_with("zh") {
-            if l.contains("hant") || l.ends_with("-tw") || l.ends_with("-hk") || l.ends_with("-mo") {
+            if l.contains("hant") || l.ends_with("-tw") || l.ends_with("-hk") || l.ends_with("-mo")
+            {
                 Language::TraditionalChinese
             } else {
                 Language::SimplifiedChinese
@@ -141,8 +144,16 @@ pub enum Accent {
 }
 
 impl Accent {
-    pub const ALL: [Accent; 8] =
-        [Self::System, Self::Blue, Self::Teal, Self::Green, Self::Violet, Self::Pink, Self::Orange, Self::Graphite];
+    pub const ALL: [Accent; 8] = [
+        Self::System,
+        Self::Blue,
+        Self::Teal,
+        Self::Green,
+        Self::Violet,
+        Self::Pink,
+        Self::Orange,
+        Self::Graphite,
+    ];
 }
 
 /// Window material behind translucent surfaces (Windows 11).
@@ -197,8 +208,8 @@ pub enum AutoStrategy {
 }
 
 impl AutoStrategy {
-    pub const ALL: [AutoStrategy; 4] = [Self::Quickest, Self::Steady, Self::Ordered, Self::Bandwidth];
-
+    pub const ALL: [AutoStrategy; 4] =
+        [Self::Quickest, Self::Steady, Self::Ordered, Self::Bandwidth];
 }
 
 /// What to do when a newer BoxPilot is published.
@@ -511,14 +522,19 @@ pub fn redact_urls(message: &str) -> std::borrow::Cow<'_, str> {
 impl Subscription {
     /// A safe label for the list and diagnostics, without provider credentials.
     pub fn source_host(&self) -> String {
-        reqwest::Url::parse(&self.url).ok().and_then(|url| url.host_str().map(str::to_owned))
+        reqwest::Url::parse(&self.url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_else(|| "subscription".into())
     }
 
     pub fn display_name(&self) -> String {
         if self.name.trim().is_empty() || self.name == self.url {
             self.source_host()
-        } else if let Some(host) = reqwest::Url::parse(&self.name).ok().and_then(|url| url.host_str().map(str::to_owned)) {
+        } else if let Some(host) = reqwest::Url::parse(&self.name)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+        {
             host
         } else {
             self.name.clone()
@@ -542,13 +558,19 @@ impl Subscription {
         let interval = self.interval_min as i64 * 60;
         let Some(last_update) = self.last_update else {
             // Never fetched successfully: retry with a short backoff.
-            return Some(self.last_attempt.map(|t| t + interval.min(600)).unwrap_or(0));
+            return Some(
+                self.last_attempt
+                    .map(|t| t + interval.min(600))
+                    .unwrap_or(0),
+            );
         };
         let regular = last_update + interval;
         match (self.last_error.is_some(), self.last_attempt) {
-            (true, Some(attempt)) if attempt > last_update => {
-                Some(if regular > attempt { regular.min(attempt + interval.min(900)) } else { attempt + interval.min(900) })
-            }
+            (true, Some(attempt)) if attempt > last_update => Some(if regular > attempt {
+                regular.min(attempt + interval.min(900))
+            } else {
+                attempt + interval.min(900)
+            }),
             _ => Some(regular),
         }
     }

@@ -70,17 +70,38 @@ fn main() {
     s.ruleset_via_proxy = false;
     variants.push(("minimal", s));
     for (name, settings) in &variants {
-        for version in [CoreVersion { major: 1, minor: 14, patch: 4 }, CoreVersion { major: 1, minor: 12, patch: 0 }] {
+        for version in [
+            CoreVersion {
+                major: 1,
+                minor: 14,
+                patch: 4,
+            },
+            CoreVersion {
+                major: 1,
+                minor: 12,
+                patch: 0,
+            },
+        ] {
             let built = build_config(&BuildInput {
                 settings,
                 groups: vec![
-                    NodeGroup { name: "Sub A", nodes: &a.nodes },
-                    NodeGroup { name: "Sub B", nodes: &b.nodes },
+                    NodeGroup {
+                        name: "Sub A",
+                        nodes: &a.nodes,
+                    },
+                    NodeGroup {
+                        name: "Sub B",
+                        nodes: &b.nodes,
+                    },
                 ],
                 version,
                 rule_set_dir: None,
                 providers: &[],
-                custom_groups: if *name == "everything" { &sample_groups } else { &[] },
+                custom_groups: if *name == "everything" {
+                    &sample_groups
+                } else {
+                    &[]
+                },
             });
             assert!(built.warnings.is_empty(), "{:?}", built.warnings);
             let path = out.join(format!("{name}-{}.{}.json", version.major, version.minor));
@@ -88,7 +109,18 @@ fn main() {
             println!("{}", path.display());
         }
     }
-    let empty = build_config(&BuildInput { settings: &Settings::default(), groups: vec![], version: CoreVersion { major: 1, minor: 14, patch: 4 }, rule_set_dir: None, providers: &[], custom_groups: &[] });
+    let empty = build_config(&BuildInput {
+        settings: &Settings::default(),
+        groups: vec![],
+        version: CoreVersion {
+            major: 1,
+            minor: 14,
+            patch: 4,
+        },
+        rule_set_dir: None,
+        providers: &[],
+        custom_groups: &[],
+    });
     let path = out.join("empty-1.14.json");
     std::fs::write(&path, serde_json::to_string_pretty(&empty.config).unwrap()).unwrap();
     println!("{}", path.display());

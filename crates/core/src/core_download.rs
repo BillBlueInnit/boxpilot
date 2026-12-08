@@ -58,7 +58,9 @@ fn platform_suffix() -> Result<String> {
 pub async fn latest_release(client: &reqwest::Client, include_prerelease: bool) -> Result<Release> {
     let suffix = platform_suffix()?;
     let releases: Vec<GhRelease> = client
-        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=30"))
+        .get(format!(
+            "https://api.github.com/repos/{REPO}/releases?per_page=30"
+        ))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -129,16 +131,25 @@ pub(crate) async fn download_to_file(
         .send()
         .await
         .map_err(reqwest::Error::without_url)?
-        .error_for_status().map_err(reqwest::Error::without_url)?;
+        .error_for_status()
+        .map_err(reqwest::Error::without_url)?;
     crate::archive::download(resp, release.size, release.digest.as_deref(), progress).await
 }
 
 pub(crate) fn stage_archive(
-    name: &str, file: impl Read + std::io::Seek, parent: &Path,
+    name: &str,
+    file: impl Read + std::io::Seek,
+    parent: &Path,
 ) -> Result<tempfile::TempDir> {
     std::fs::create_dir_all(parent)?;
-    let stage = tempfile::Builder::new().prefix(".core-stage-").tempdir_in(parent)?;
-    let wanted: &[&str] = if cfg!(windows) { &["sing-box.exe", "wintun.dll"] } else { &["sing-box"] };
+    let stage = tempfile::Builder::new()
+        .prefix(".core-stage-")
+        .tempdir_in(parent)?;
+    let wanted: &[&str] = if cfg!(windows) {
+        &["sing-box.exe", "wintun.dll"]
+    } else {
+        &["sing-box"]
+    };
     crate::archive::extract(file, name, stage.path(), wanted)?;
     Ok(stage)
 }
@@ -148,7 +159,8 @@ pub fn install_archive(name: &str, archive: &[u8], dest: &Path) -> Result<()> {
     let stage = stage_archive(name, Cursor::new(archive), dest)?;
     let tx = transaction::Transaction::prepare(dest, stage.path(), "")?;
     if let Err(err) = tx.replace(stage.path()).and_then(|_| tx.commit()) {
-        tx.rollback(|_| Ok(())).with_context(|| format!("rollback after {err:#}"))?;
+        tx.rollback(|_| Ok(()))
+            .with_context(|| format!("rollback after {err:#}"))?;
         return Err(err);
     }
     Ok(())

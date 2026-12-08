@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use windows::Foundation::Numerics::Vector2;
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::Effects::{
-    IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl,
+    IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl,
 };
 use windows::System::DispatcherQueueController;
 use windows::UI::Color;
@@ -151,7 +151,8 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
     fn GetProperty(&self, index: u32) -> Result<IPropertyValue> {
         match index {
             0 => PropertyValue::CreateSingle(self.std_dev)?.cast(),
-            1 => PropertyValue::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32)?.cast(),
+            1 => PropertyValue::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32)?
+                .cast(),
             // D2D1_BORDER_MODE_HARD = 1: clamp edges so blur never vignettes at the window borders.
             2 => PropertyValue::CreateUInt32(1)?.cast(),
             _ => Err(E_INVALIDARG.into()),
@@ -206,13 +207,22 @@ fn ensure_state(slot: &mut Option<FrostedState>) -> Result<&mut FrostedState> {
     Ok(slot.as_mut().unwrap())
 }
 
-fn build_vibrancy_brush(compositor: &Compositor, dark: bool, blur_std_dev: f32) -> Result<CompositionBrush> {
+fn build_vibrancy_brush(
+    compositor: &Compositor,
+    dark: bool,
+    blur_std_dev: f32,
+) -> Result<CompositionBrush> {
     let source_name = HSTRING::from("backdrop");
-    let source_param: IGraphicsEffectSource = CompositionEffectSourceParameter::Create(&source_name)?.cast()?;
+    let source_param: IGraphicsEffectSource =
+        CompositionEffectSourceParameter::Create(&source_name)?.cast()?;
 
     let saturation: IGraphicsEffectSource = SaturationEffect {
         name: Mutex::new(HSTRING::from("Saturation")),
-        saturation: if dark { DARK_SATURATION } else { LIGHT_SATURATION },
+        saturation: if dark {
+            DARK_SATURATION
+        } else {
+            LIGHT_SATURATION
+        },
         source: source_param,
     }
     .into();
@@ -233,21 +243,39 @@ fn build_vibrancy_brush(compositor: &Compositor, dark: bool, blur_std_dev: f32) 
 
 fn tint_color(dark: bool, tier: usize) -> Color {
     let idx = tier.min(4);
-    let alpha = if dark { DARK_TINT_ALPHA[idx] } else { LIGHT_TINT_ALPHA[idx] };
+    let alpha = if dark {
+        DARK_TINT_ALPHA[idx]
+    } else {
+        LIGHT_TINT_ALPHA[idx]
+    };
     let a = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
     if dark {
         // Neutral macOS smoked charcoal (lets warm/cool desktop light breathe through).
-        Color { A: a, R: 0x24, G: 0x25, B: 0x29 }
+        Color {
+            A: a,
+            R: 0x24,
+            G: 0x25,
+            B: 0x29,
+        }
     } else {
         // Soft neutral porcelain frost matching macOS Light vibrancy.
-        Color { A: a, R: 0xF4, G: 0xF5, B: 0xF7 }
+        Color {
+            A: a,
+            R: 0xF4,
+            G: 0xF5,
+            B: 0xF7,
+        }
     }
 }
 
 fn ensure_target(st: &mut FrostedState, raw_hwnd: *mut std::ffi::c_void) -> Result<()> {
     let hwnd_key = raw_hwnd as isize;
     let hwnd = HWND(raw_hwnd);
-    if st.target_hwnd != hwnd_key || st.target.is_none() || st.blur_visual.is_none() || st.tint_visual.is_none() {
+    if st.target_hwnd != hwnd_key
+        || st.target.is_none()
+        || st.blur_visual.is_none()
+        || st.tint_visual.is_none()
+    {
         if let Some(old) = st.target.take() {
             let _ = old.SetRoot(None);
         }
@@ -291,7 +319,9 @@ pub fn apply(raw_hwnd: *mut std::ffi::c_void, dark: bool, tier: usize) -> bool {
                 blur_visual.SetIsVisible(true)?;
                 blur_visual.SetBrush(&blur_brush)?;
             }
-            let tint_brush = st.compositor.CreateColorBrushWithColor(tint_color(dark, tier))?;
+            let tint_brush = st
+                .compositor
+                .CreateColorBrushWithColor(tint_color(dark, tier))?;
             if let Some(tint_visual) = &st.tint_visual {
                 tint_visual.SetBrush(&tint_brush)?;
             }

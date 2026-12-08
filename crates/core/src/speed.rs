@@ -43,7 +43,12 @@ pub struct SpeedResult {
 /// Real-connection latency alone: one empty HTTPS request over a fresh
 /// connection through the node. `None` when it fails.
 pub async fn latency(proxy_url: &str) -> Option<u32> {
-    let client = fetch::client(&Route::Proxy(proxy_url.to_string()), LATENCY_TIMEOUT, "BoxPilot").ok()?;
+    let client = fetch::client(
+        &Route::Proxy(proxy_url.to_string()),
+        LATENCY_TIMEOUT,
+        "BoxPilot",
+    )
+    .ok()?;
     let start = Instant::now();
     let resp = tokio::time::timeout(LATENCY_TIMEOUT, client.get(LATENCY_URL).send())
         .await
@@ -67,23 +72,31 @@ pub async fn measure_cancellable(proxy_url: &str, bytes: u64, cancel: &AtomicBoo
     if cancel.load(Ordering::Relaxed) {
         return SpeedResult::default();
     }
-    let Ok(client) = fetch::client(&Route::Proxy(proxy_url.to_string()), REQUEST_TIMEOUT, "BoxPilot") else {
+    let Ok(client) = fetch::client(
+        &Route::Proxy(proxy_url.to_string()),
+        REQUEST_TIMEOUT,
+        "BoxPilot",
+    ) else {
         return SpeedResult::default();
     };
     let start = Instant::now();
-    let latency_ms = match tokio::time::timeout(LATENCY_TIMEOUT, client.get(LATENCY_URL).send()).await {
-        Ok(Ok(resp)) => match resp.error_for_status() {
-            Ok(resp) => {
-                let _ = tokio::time::timeout(LATENCY_TIMEOUT, resp.bytes()).await;
-                Some(start.elapsed().as_millis().min(u32::MAX as u128) as u32)
-            }
-            Err(_) => return SpeedResult::default(),
-        },
-        // A node that can't fetch an empty file won't download anything either.
-        _ => return SpeedResult::default(),
-    };
+    let latency_ms =
+        match tokio::time::timeout(LATENCY_TIMEOUT, client.get(LATENCY_URL).send()).await {
+            Ok(Ok(resp)) => match resp.error_for_status() {
+                Ok(resp) => {
+                    let _ = tokio::time::timeout(LATENCY_TIMEOUT, resp.bytes()).await;
+                    Some(start.elapsed().as_millis().min(u32::MAX as u128) as u32)
+                }
+                Err(_) => return SpeedResult::default(),
+            },
+            // A node that can't fetch an empty file won't download anything either.
+            _ => return SpeedResult::default(),
+        };
     if cancel.load(Ordering::Relaxed) {
-        return SpeedResult { latency_ms, bytes_per_sec: None };
+        return SpeedResult {
+            latency_ms,
+            bytes_per_sec: None,
+        };
     }
     SpeedResult {
         latency_ms,
@@ -91,7 +104,11 @@ pub async fn measure_cancellable(proxy_url: &str, bytes: u64, cancel: &AtomicBoo
     }
 }
 
-async fn download_parallel(client: &reqwest::Client, bytes: u64, cancel: &AtomicBool) -> Option<u64> {
+async fn download_parallel(
+    client: &reqwest::Client,
+    bytes: u64,
+    cancel: &AtomicBool,
+) -> Option<u64> {
     let per_stream = (bytes / STREAMS).max(1_000_000);
     let url = format!("https://speed.cloudflare.com/__down?bytes={per_stream}");
     let total = Arc::new(AtomicU64::new(0));

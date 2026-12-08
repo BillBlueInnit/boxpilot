@@ -3,20 +3,20 @@ use std::sync::Arc;
 
 use boxpilot_core::process::{LogLevel, LogLine};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
-use gpui_kit::component::Selectable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClipboardItem, Context, Entity, FontWeight, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window,
-    div, uniform_list,
+    ClipboardItem, Context, Entity, FontWeight, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window, div, uniform_list,
 };
 
+use super::layout::dp;
 use super::widgets::*;
 use crate::state::AppState;
 use crate::t;
-use super::layout::dp;
 
 pub struct LogsPage {
     state: Entity<AppState>,
@@ -36,7 +36,12 @@ fn same_line(a: &LogLine, b: &LogLine) -> bool {
 }
 
 fn copy_line(l: &LogLine, window: &mut Window, cx: &mut gpui_kit::App) {
-    cx.write_to_clipboard(ClipboardItem::new_string(format!("{} {} {}", l.clock(), l.level.label(), l.message)));
+    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+        "{} {} {}",
+        l.clock(),
+        l.level.label(),
+        l.message
+    )));
     super::toast::info(t!("logs.copied"), window, cx);
 }
 
@@ -85,7 +90,8 @@ impl LogsPage {
         self.lines = Rc::new(lines);
         self.built_for = key;
         if self.follow && grew && !self.lines.is_empty() {
-            self.scroll.scroll_to_item(self.lines.len() - 1, ScrollStrategy::Bottom);
+            self.scroll
+                .scroll_to_item(self.lines.len() - 1, ScrollStrategy::Bottom);
         }
     }
 }
@@ -103,11 +109,21 @@ impl Render for LogsPage {
         let recording = engine.settings().record_logs;
         let e_rec = engine.clone();
         let actions = vec![
-            div().w(dp(220.)).child(blur_on_outside_click(&self.search, Input::new(&self.search).small().cleanable(true), cx)).into_any_element(),
+            div()
+                .w(dp(220.))
+                .child(blur_on_outside_click(
+                    &self.search,
+                    Input::new(&self.search).small().cleanable(true),
+                    cx,
+                ))
+                .into_any_element(),
             choice_right(
                 "log-level",
                 level,
-                LogLevel::ALL.iter().map(|l| (SharedString::from(format!("≥ {}", l.label())), *l)).collect(),
+                LogLevel::ALL
+                    .iter()
+                    .map(|l| (SharedString::from(format!("≥ {}", l.label())), *l))
+                    .collect(),
                 move |l, _, cx| {
                     let _ = this.update(cx, |s, cx| {
                         s.level = l;
@@ -131,8 +147,16 @@ impl Render for LogsPage {
             // Stopping also freezes the list, which makes long output readable.
             btn("record")
                 .small()
-                .icon(extra_icon(if recording { Lucide::CircleStop } else { Lucide::CirclePlay }))
-                .label(if recording { t!("btn.record_stop") } else { t!("btn.record_start") })
+                .icon(extra_icon(if recording {
+                    Lucide::CircleStop
+                } else {
+                    Lucide::CirclePlay
+                }))
+                .label(if recording {
+                    t!("btn.record_stop")
+                } else {
+                    t!("btn.record_start")
+                })
                 .tooltip(t!("tip.record"))
                 .on_click(move |_, _, _| e_rec.update_settings(move |s| s.record_logs = !recording))
                 .into_any_element(),
@@ -161,7 +185,13 @@ impl Render for LogsPage {
         let lines = self.lines.clone();
         let count = lines.len();
         let (muted, fg, border) = (t.muted_foreground, t.foreground, t.border);
-        let colors = [t.muted_foreground, t.muted_foreground, t.info, t.warning, t.danger];
+        let colors = [
+            t.muted_foreground,
+            t.muted_foreground,
+            t.info,
+            t.warning,
+            t.danger,
+        ];
         let mono = t.mono_font_family.clone();
         let detail_mono = mono.clone();
         let base = self.scroll.0.borrow().base_handle.clone();
@@ -191,12 +221,19 @@ impl Render for LogsPage {
                         .on_click(move |_, _, cx| {
                             let line = line.clone();
                             let _ = this.update(cx, |s, cx| {
-                                let again = s.selected.as_ref().is_some_and(|x| same_line(x, &line));
+                                let again =
+                                    s.selected.as_ref().is_some_and(|x| same_line(x, &line));
                                 s.selected = (!again).then_some(line);
                                 cx.notify();
                             });
                         })
-                        .child(div().w(dp(60.)).flex_none().text_color(muted).child(l.clock()))
+                        .child(
+                            div()
+                                .w(dp(60.))
+                                .flex_none()
+                                .text_color(muted)
+                                .child(l.clock()),
+                        )
                         .child(
                             div()
                                 .w(dp(44.))
@@ -238,7 +275,12 @@ impl Render for LogsPage {
                         .text_xs()
                         .font_family(detail_mono.clone())
                         .child(div().text_color(muted).child(l.clock()))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c).child(l.level.label()))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c)
+                                .child(l.level.label()),
+                        )
                         .child(div().flex_1())
                         .child(
                             btn("log-copy")
@@ -295,7 +337,13 @@ impl Render for LogsPage {
                 .min_h_0()
                 .overflow_hidden()
                 .when(count == 0, |d| {
-                    d.child(empty_state(extra_icon(Lucide::ScrollText), t!("logs.empty"), t!("logs.empty_hint"), None, cx))
+                    d.child(empty_state(
+                        extra_icon(Lucide::ScrollText),
+                        t!("logs.empty"),
+                        t!("logs.empty_hint"),
+                        None,
+                        cx,
+                    ))
                 })
                 .when(count > 0, |d| {
                     d.child(

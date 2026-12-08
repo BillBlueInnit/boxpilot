@@ -7,21 +7,21 @@ use boxpilot_core::Engine;
 use boxpilot_core::clash_api::{Connection, ConnectionsSnapshot};
 use boxpilot_core::rules::base_domain;
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
-use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, AsyncApp, ClipboardItem, Context, CursorStyle, DispatchPhase, Entity, FontWeight, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ScrollWheelEvent, SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, canvas,
-    div, uniform_list,
+    App, AsyncApp, ClipboardItem, Context, CursorStyle, DispatchPhase, Entity, FontWeight,
+    MouseButton, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent, SharedString, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, canvas, div, uniform_list,
 };
 
+use super::layout::dp;
 use super::widgets::*;
 use crate::state::{AppState, Page};
 use crate::t;
-use super::layout::dp;
 
 /// Host, process, rule, outbound, network, down, up, time.
 const COLUMNS: usize = 8;
@@ -38,9 +38,18 @@ const FIXED_CHROME: f32 = PAD * 2.0 + GAP * COLUMNS as f32 + CLOSE;
 #[derive(Clone, Copy)]
 enum Drag {
     /// Divider between column `index` and `index + 1`.
-    Column { index: usize, start_x: f32, start_widths: [f32; COLUMNS], viewport: f32 },
+    Column {
+        index: usize,
+        start_x: f32,
+        start_widths: [f32; COLUMNS],
+        viewport: f32,
+    },
     /// The horizontal scrollbar's thumb; `ratio` is content px per thumb px.
-    Bar { start_x: f32, start_offset: f32, ratio: f32 },
+    Bar {
+        start_x: f32,
+        start_offset: f32,
+        ratio: f32,
+    },
 }
 
 fn laid_out_widths(mut widths: [f32; COLUMNS], viewport: f32) -> ([f32; COLUMNS], f32) {
@@ -146,7 +155,8 @@ impl ConnectionsPage {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Ok(Some(engine)) = this.update(cx, |this, cx| {
                     let st = this.state.read(cx);
-                    (st.page == Page::Connections && st.engine.status().is_running()).then(|| st.engine.clone())
+                    (st.page == Page::Connections && st.engine.status().is_running())
+                        .then(|| st.engine.clone())
                 }) else {
                     if this.upgrade().is_none() {
                         break;
@@ -154,7 +164,10 @@ impl ConnectionsPage {
                     continue;
                 };
                 let api = engine.api();
-                let snap = engine.runtime().spawn(async move { api.connections().await }).await;
+                let snap = engine
+                    .runtime()
+                    .spawn(async move { api.connections().await })
+                    .await;
                 if let Ok(Ok(snap)) = snap {
                     let _ = this.update(cx, |this, cx| {
                         this.rebuild_rows(Some(snap));
@@ -221,7 +234,11 @@ impl ConnectionsPage {
             .iter()
             .flatten()
             .map(|c| {
-                let (pu, pd) = self.prev.get(&c.id).copied().unwrap_or((c.upload, c.download));
+                let (pu, pd) = self
+                    .prev
+                    .get(&c.id)
+                    .copied()
+                    .unwrap_or((c.upload, c.download));
                 next_prev.insert(c.id.clone(), (c.upload, c.download));
                 let age = chrono::DateTime::parse_from_rfc3339(&c.start)
                     .map(|s| fmt_span((now - s.with_timezone(&chrono::Utc)).num_seconds()))
@@ -238,10 +255,17 @@ impl ConnectionsPage {
                     || r.conn.target().to_lowercase().contains(&filter)
                     || r.conn.process().to_lowercase().contains(&filter)
                     || r.conn.rule.to_lowercase().contains(&filter)
-                    || r.conn.chains.iter().any(|c| c.to_lowercase().contains(&filter))
+                    || r.conn
+                        .chains
+                        .iter()
+                        .any(|c| c.to_lowercase().contains(&filter))
             })
             .collect();
-        rows.sort_by(|a, b| (b.down_speed + b.up_speed).cmp(&(a.down_speed + a.up_speed)).then(b.conn.start.cmp(&a.conn.start)));
+        rows.sort_by(|a, b| {
+            (b.down_speed + b.up_speed)
+                .cmp(&(a.down_speed + a.up_speed))
+                .then(b.conn.start.cmp(&a.conn.start))
+        });
         if fresh {
             self.prev = next_prev;
         }
@@ -256,13 +280,20 @@ impl ConnectionsPage {
 
     fn save_widths(&self, cx: &App) {
         let widths = self.widths.to_vec();
-        self.state.read(cx).engine.update_settings(move |s| s.conn_columns = widths);
+        self.state
+            .read(cx)
+            .engine
+            .update_settings(move |s| s.conn_columns = widths);
     }
 
     /// Double-clicking a column's edge fits it to what it shows now.
     fn fit_column(&mut self, index: usize, viewport: f32, cx: &mut Context<Self>) {
         let label = text_width(column_title(index));
-        let widest = self.rows.iter().map(|r| text_width(&cell_text(r, index))).fold(label, f32::max);
+        let widest = self
+            .rows
+            .iter()
+            .map(|r| text_width(&cell_text(r, index)))
+            .fold(label, f32::max);
         let target = (widest.ceil() + 6.0).clamp(MIN_WIDTH, MAX_WIDTH);
         let (start, _) = self.laid_out(viewport);
         self.widths = resize_columns(start, index, target - start[index], viewport);
@@ -334,18 +365,26 @@ fn connection_menu(
     }
     let process = c.process().to_string();
     if !process.is_empty() {
-        matches.push((t!("conn.match_process", process), format!("PROCESS-NAME,{process}")));
+        matches.push((
+            t!("conn.match_process", process),
+            format!("PROCESS-NAME,{process}"),
+        ));
     }
     let matches = Rc::new(matches);
     let mut menu = compact_menu(menu).label(c.target());
-    for (label, target) in [(t!("conn.always_direct"), "direct"), (t!("conn.always_proxy"), "proxy"), (t!("conn.always_block"), "reject")] {
+    for (label, target) in [
+        (t!("conn.always_direct"), "direct"),
+        (t!("conn.always_proxy"), "proxy"),
+        (t!("conn.always_block"), "reject"),
+    ] {
         let (matches, engine) = (matches.clone(), engine.clone());
         menu = menu.submenu(label, window, cx, move |sub, _, _| {
             let mut sub = compact_menu(sub);
             for (label, key) in matches.iter() {
                 let (rule, engine) = (format!("{key},{target}"), engine.clone());
                 sub = sub.item(
-                    PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| add_rule(&engine, &rule, window, cx)),
+                    PopupMenuItem::new(label.clone())
+                        .on_click(move |_, window, cx| add_rule(&engine, &rule, window, cx)),
                 );
             }
             sub
@@ -360,37 +399,47 @@ fn connection_menu(
         .collect();
     if !extra_groups.is_empty() && !matches.is_empty() {
         let (matches, engine) = (matches.clone(), engine.clone());
-        menu = menu.submenu(t!("conn.route_to_group"), window, cx, move |sub, window, cx| {
-            let mut sub = compact_menu(sub);
-            for group_name in &extra_groups {
-                let (matches, engine, target) = (matches.clone(), engine.clone(), group_name.clone());
-                sub = sub.submenu(outbound_label(group_name), window, cx, move |leaf, _, _| {
-                    let mut leaf = compact_menu(leaf);
-                    for (label, key) in matches.iter() {
-                        let (rule, engine) = (format!("{key},{target}"), engine.clone());
-                        leaf = leaf.item(
-                            PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| add_rule(&engine, &rule, window, cx)),
-                        );
-                    }
-                    leaf
-                });
-            }
-            sub
-        });
+        menu = menu.submenu(
+            t!("conn.route_to_group"),
+            window,
+            cx,
+            move |sub, window, cx| {
+                let mut sub = compact_menu(sub);
+                for group_name in &extra_groups {
+                    let (matches, engine, target) =
+                        (matches.clone(), engine.clone(), group_name.clone());
+                    sub = sub.submenu(outbound_label(group_name), window, cx, move |leaf, _, _| {
+                        let mut leaf = compact_menu(leaf);
+                        for (label, key) in matches.iter() {
+                            let (rule, engine) = (format!("{key},{target}"), engine.clone());
+                            leaf = leaf.item(PopupMenuItem::new(label.clone()).on_click(
+                                move |_, window, cx| add_rule(&engine, &rule, window, cx),
+                            ));
+                        }
+                        leaf
+                    });
+                }
+                sub
+            },
+        );
     }
     let target = c.target();
     let (id, e_close) = (c.id.clone(), engine.clone());
     menu.separator()
-        .item(PopupMenuItem::new(t!("conn.copy_address")).on_click(move |_, window, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(target.clone()));
-            super::toast::info(t!("conn.copied"), window, cx);
-        }))
-        .item(PopupMenuItem::new(t!("conn.close")).on_click(move |_, _, _| {
-            let (api, id) = (e_close.api(), id.clone());
-            e_close.runtime().spawn(async move {
-                let _ = api.close_connection(&id).await;
-            });
-        }))
+        .item(
+            PopupMenuItem::new(t!("conn.copy_address")).on_click(move |_, window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(target.clone()));
+                super::toast::info(t!("conn.copied"), window, cx);
+            }),
+        )
+        .item(
+            PopupMenuItem::new(t!("conn.close")).on_click(move |_, _, _| {
+                let (api, id) = (e_close.api(), id.clone());
+                e_close.runtime().spawn(async move {
+                    let _ = api.close_connection(&id).await;
+                });
+            }),
+        )
 }
 
 impl Render for ConnectionsPage {
@@ -402,7 +451,14 @@ impl Render for ConnectionsPage {
         let total = self.snapshot.connections.as_ref().map_or(0, Vec::len);
         let e_all = engine.clone();
         let actions = vec![
-            div().w(dp(240.)).child(blur_on_outside_click(&self.search, Input::new(&self.search).small().cleanable(true), cx)).into_any_element(),
+            div()
+                .w(dp(240.))
+                .child(blur_on_outside_click(
+                    &self.search,
+                    Input::new(&self.search).small().cleanable(true),
+                    cx,
+                ))
+                .into_any_element(),
             btn("close-all")
                 .small()
                 .icon(extra_icon(Lucide::Unplug))
@@ -443,8 +499,14 @@ impl Render for ConnectionsPage {
         let offset = self.h_offset;
 
         let rows = self.rows.clone();
-        let (fg, muted, border, hover, danger, primary) =
-            (t.foreground, t.muted_foreground, t.border, t.muted, t.danger, t.primary);
+        let (fg, muted, border, hover, danger, primary) = (
+            t.foreground,
+            t.muted_foreground,
+            t.border,
+            t.muted,
+            t.danger,
+            t.primary,
+        );
         let row_count = rows.len();
         let base = self.scroll.0.borrow().base_handle.clone();
         let list = uniform_list("conn-list", row_count, move |range, _, _| {
@@ -500,7 +562,9 @@ impl Render for ConnectionsPage {
                                     })
                                     .child(IconName::Close),
                             )
-                            .context_menu(move |menu, window, cx| connection_menu(menu, &c_menu, &e_menu, window, cx)),
+                            .context_menu(move |menu, window, cx| {
+                                connection_menu(menu, &c_menu, &e_menu, window, cx)
+                            }),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -593,31 +657,30 @@ impl Render for ConnectionsPage {
             let thumb = (viewport * viewport / total).max(40.0);
             let ratio = max_offset / (viewport - thumb).max(1.0);
             let this = this.clone();
-            div()
-                .flex_none()
-                .relative()
-                .h(dp(12.))
-                .w_full()
-                .child(
-                    div()
-                        .id("conn-hbar")
-                        .absolute()
-                        .top(dp(3.))
-                        .left(dp(offset / ratio))
-                        .w(dp(thumb))
-                        .h(dp(6.))
-                        .rounded_full()
-                        .bg(muted.opacity(0.35))
-                        .hover(move |d| d.bg(muted.opacity(0.6)))
-                        .on_mouse_down(MouseButton::Left, move |e, _, cx| {
-                            cx.stop_propagation();
-                            let x = f32::from(e.position.x);
-                            let _ = this.update(cx, |page, cx| {
-                                page.drag = Some(Drag::Bar { start_x: x, start_offset: page.h_offset, ratio });
-                                cx.notify();
+            div().flex_none().relative().h(dp(12.)).w_full().child(
+                div()
+                    .id("conn-hbar")
+                    .absolute()
+                    .top(dp(3.))
+                    .left(dp(offset / ratio))
+                    .w(dp(thumb))
+                    .h(dp(6.))
+                    .rounded_full()
+                    .bg(muted.opacity(0.35))
+                    .hover(move |d| d.bg(muted.opacity(0.6)))
+                    .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                        cx.stop_propagation();
+                        let x = f32::from(e.position.x);
+                        let _ = this.update(cx, |page, cx| {
+                            page.drag = Some(Drag::Bar {
+                                start_x: x,
+                                start_offset: page.h_offset,
+                                ratio,
                             });
-                        }),
-                )
+                            cx.notify();
+                        });
+                    }),
+            )
         });
 
         // Sideways wheel, Shift + wheel and drags, wherever the pointer goes.
@@ -632,7 +695,13 @@ impl Render for ConnectionsPage {
                     }
                     let delta = e.delta.pixel_delta(window.line_height());
                     let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
-                    let sideways = if dx != 0.0 { dx } else if e.modifiers.shift { dy } else { 0.0 };
+                    let sideways = if dx != 0.0 {
+                        dx
+                    } else if e.modifiers.shift {
+                        dy
+                    } else {
+                        0.0
+                    };
                     if sideways == 0.0 {
                         return;
                     }
@@ -641,7 +710,8 @@ impl Render for ConnectionsPage {
                         if (next - page.h_offset).abs() > f32::EPSILON {
                             page.h_offset = next;
                             if gpui_kit::base::GlobalState::is_in_deferred_context(cx) {
-                                window.dispatch_action(Box::new(gpui_kit::base::actions::Cancel), cx);
+                                window
+                                    .dispatch_action(Box::new(gpui_kit::base::actions::Cancel), cx);
                             }
                             cx.notify();
                         }
@@ -668,11 +738,20 @@ impl Render for ConnectionsPage {
                                 page.save_widths(cx);
                             }
                             Some(_) if !held => page.drag = None,
-                            Some(Drag::Column { index, start_x, start_widths, viewport }) => {
+                            Some(Drag::Column {
+                                index,
+                                start_x,
+                                start_widths,
+                                viewport,
+                            }) => {
                                 let dx = (x - start_x) / super::layout::scale();
                                 page.widths = resize_columns(start_widths, index, dx, viewport);
                             }
-                            Some(Drag::Bar { start_x, start_offset, ratio }) => {
+                            Some(Drag::Bar {
+                                start_x,
+                                start_offset,
+                                ratio,
+                            }) => {
                                 let dx = (x - start_x) / super::layout::scale();
                                 page.h_offset = (start_offset + dx * ratio).clamp(0.0, max_offset);
                             }
@@ -716,11 +795,19 @@ impl Render for ConnectionsPage {
                             .overflow_hidden()
                             .border_b_1()
                             .border_color(border)
-                            .when(!super::layout::translucent(), |d| d.bg(t.muted.opacity(0.5)))
+                            .when(!super::layout::translucent(), |d| {
+                                d.bg(t.muted.opacity(0.5))
+                            })
                             .child(header_row),
                     )
                     .when(row_count == 0, |d| {
-                        d.child(empty_state(extra_icon(Lucide::Cable), t!("conn.none"), t!("conn.none_hint"), None, cx))
+                        d.child(empty_state(
+                            extra_icon(Lucide::Cable),
+                            t!("conn.none"),
+                            t!("conn.none_hint"),
+                            None,
+                            cx,
+                        ))
                     })
                     .when(row_count > 0, |d| {
                         d.child(

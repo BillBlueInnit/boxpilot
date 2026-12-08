@@ -67,7 +67,12 @@ fn tls_from_query(u: &UriParts, default_enabled: bool) -> TlsOpts {
     TlsOpts {
         enabled,
         server_name: u.q_any(&["sni", "peer", "servername"]).map(String::from),
-        insecure: u.q_bool(&["allowInsecure", "insecure", "skip-cert-verify", "allow_insecure"]),
+        insecure: u.q_bool(&[
+            "allowInsecure",
+            "insecure",
+            "skip-cert-verify",
+            "allow_insecure",
+        ]),
         alpn: u.q("alpn").map(split_list).unwrap_or_default(),
         fingerprint: u.q_any(&["fp", "fingerprint"]).map(String::from),
         reality_public_key: u.q_any(&["pbk", "publicKey"]).map(String::from),
@@ -116,7 +121,10 @@ fn parse_vmess(line: &str) -> Result<Node, String> {
     let u = UriParts::parse(line).ok_or("invalid vmess link")?;
     let (server, port) = require_host_port(&u)?;
     let mut out = Map::new();
-    out.insert("uuid".into(), json!(u.userinfo_decoded().unwrap_or_default()));
+    out.insert(
+        "uuid".into(),
+        json!(u.userinfo_decoded().unwrap_or_default()),
+    );
     out.insert(
         "security".into(),
         json!(u.q("encryption").unwrap_or("auto")),
@@ -125,7 +133,11 @@ fn parse_vmess(line: &str) -> Result<Node, String> {
         "alter_id".into(),
         json!(u.q("aid").and_then(|a| a.parse::<u32>().ok()).unwrap_or(0)),
     );
-    apply_tls_transport(&mut out, tls_from_query(&u, false), transport_from_query(&u))?;
+    apply_tls_transport(
+        &mut out,
+        tls_from_query(&u, false),
+        transport_from_query(&u),
+    )?;
     Ok(node(&u.fragment, "vmess", &server, port, out))
 }
 
@@ -187,7 +199,10 @@ fn parse_vless(line: &str) -> Result<Node, String> {
     let u = UriParts::parse(line).ok_or("invalid vless link")?;
     let (server, port) = require_host_port(&u)?;
     let mut out = Map::new();
-    out.insert("uuid".into(), json!(u.userinfo_decoded().unwrap_or_default()));
+    out.insert(
+        "uuid".into(),
+        json!(u.userinfo_decoded().unwrap_or_default()),
+    );
     if let Some(flow) = u.q("flow") {
         out.insert("flow".into(), json!(flow));
     }
@@ -195,7 +210,11 @@ fn parse_vless(line: &str) -> Result<Node, String> {
         "packet_encoding".into(),
         json!(u.q("packetEncoding").unwrap_or("xudp")),
     );
-    apply_tls_transport(&mut out, tls_from_query(&u, false), transport_from_query(&u))?;
+    apply_tls_transport(
+        &mut out,
+        tls_from_query(&u, false),
+        transport_from_query(&u),
+    )?;
     Ok(node(&u.fragment, "vless", &server, port, out))
 }
 
@@ -261,7 +280,9 @@ fn parse_hysteria2(line: &str) -> Result<Node, String> {
     put(
         &mut out,
         "password",
-        u.userinfo_decoded().or_else(|| u.q("auth").map(String::from)).unwrap_or_default(),
+        u.userinfo_decoded()
+            .or_else(|| u.q("auth").map(String::from))
+            .unwrap_or_default(),
     );
     // Port hopping: either `host:443,20000-30000` or `mport=20000-30000`.
     let mut hops = Vec::new();
@@ -314,11 +335,19 @@ fn parse_hysteria(line: &str) -> Result<Node, String> {
     }
     out.insert(
         "up_mbps".into(),
-        json!(u.q_any(&["upmbps", "up"]).and_then(parse_mbps).unwrap_or(10)),
+        json!(
+            u.q_any(&["upmbps", "up"])
+                .and_then(parse_mbps)
+                .unwrap_or(10)
+        ),
     );
     out.insert(
         "down_mbps".into(),
-        json!(u.q_any(&["downmbps", "down"]).and_then(parse_mbps).unwrap_or(50)),
+        json!(
+            u.q_any(&["downmbps", "down"])
+                .and_then(parse_mbps)
+                .unwrap_or(50)
+        ),
     );
     if let Some(obfs) = u.q("obfsParam").or(u.q("obfs").filter(|o| *o != "xplus")) {
         out.insert("obfs".into(), json!(obfs));
@@ -347,7 +376,11 @@ fn parse_tuic(line: &str) -> Result<Node, String> {
     put(
         &mut out,
         "password",
-        if password.is_empty() { u.q("password").unwrap_or("") } else { password },
+        if password.is_empty() {
+            u.q("password").unwrap_or("")
+        } else {
+            password
+        },
     );
     if let Some(cc) = u.q_any(&["congestion_control", "congestion-control", "congestion"]) {
         out.insert("congestion_control".into(), json!(cc));
@@ -435,7 +468,10 @@ fn parse_wireguard(line: &str) -> Result<Node, String> {
     let private_key = u
         .userinfo_decoded()
         .filter(|k| !k.is_empty())
-        .or_else(|| u.q_any(&["privatekey", "private_key", "secretKey"]).map(String::from))
+        .or_else(|| {
+            u.q_any(&["privatekey", "private_key", "secretKey"])
+                .map(String::from)
+        })
         .ok_or("missing private key")?;
     let public_key = u
         .q_any(&["publickey", "public_key", "peer_public_key", "publicKey"])
@@ -466,7 +502,9 @@ fn parse_wireguard(line: &str) -> Result<Node, String> {
         WireguardParams {
             private_key,
             public_key: public_key.into(),
-            pre_shared_key: u.q_any(&["presharedkey", "pre_shared_key"]).map(String::from),
+            pre_shared_key: u
+                .q_any(&["presharedkey", "pre_shared_key"])
+                .map(String::from),
             address,
             reserved,
             mtu: u.q("mtu").and_then(|m| m.parse().ok()),
@@ -499,7 +537,11 @@ pub fn wireguard_node(name: &str, server: &str, port: u16, p: WireguardParams) -
     out.insert("type".into(), json!("wireguard"));
     out.insert(
         "address".into(),
-        json!(if p.address.is_empty() { vec!["172.16.0.2/32".to_string()] } else { p.address }),
+        json!(if p.address.is_empty() {
+            vec!["172.16.0.2/32".to_string()]
+        } else {
+            p.address
+        }),
     );
     out.insert("private_key".into(), json!(p.private_key));
     if let Some(mtu) = p.mtu {
@@ -555,7 +597,10 @@ mod tests {
         assert_eq!(n.outbound["transport"]["type"], "ws");
         assert_eq!(n.outbound["transport"]["path"], "/ray");
         assert_eq!(n.outbound["transport"]["max_early_data"], 2048);
-        assert_eq!(n.outbound["transport"]["headers"]["Host"], "cdn.example.com");
+        assert_eq!(
+            n.outbound["transport"]["headers"]["Host"],
+            "cdn.example.com"
+        );
         assert_eq!(n.outbound["tls"]["server_name"], "cdn.example.com");
     }
 
@@ -564,7 +609,10 @@ mod tests {
         let n = parse_uri("ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@1.2.3.4:8388#Test").unwrap();
         assert_eq!(n.outbound["method"], "aes-256-gcm");
         assert_eq!(n.outbound["password"], "password");
-        let legacy = format!("ss://{}#Old", b64_encode("chacha20-ietf-poly1305:pa:ss@5.6.7.8:443"));
+        let legacy = format!(
+            "ss://{}#Old",
+            b64_encode("chacha20-ietf-poly1305:pa:ss@5.6.7.8:443")
+        );
         let n = parse_uri(&legacy).unwrap();
         assert_eq!(n.server, "5.6.7.8");
         assert_eq!(n.outbound["password"], "pa:ss");
@@ -579,7 +627,10 @@ mod tests {
         let n = parse_uri("hy2://pass@[2001:db8::1]:443,20000-30000/?sni=a.com&insecure=1&obfs=salamander&obfs-password=x#H").unwrap();
         assert_eq!(n.server, "2001:db8::1");
         assert_eq!(n.port, 443);
-        assert_eq!(n.outbound["server_ports"], json!(["443:443", "20000:30000"]));
+        assert_eq!(
+            n.outbound["server_ports"],
+            json!(["443:443", "20000:30000"])
+        );
         assert_eq!(n.outbound["obfs"]["type"], "salamander");
         assert_eq!(n.outbound["tls"]["insecure"], true);
     }
@@ -594,7 +645,8 @@ mod tests {
 
     #[test]
     fn tuic_and_wireguard() {
-        let n = parse_uri("tuic://uuid:pw@t.com:443?congestion_control=bbr&alpn=h3&sni=t.com#Tu").unwrap();
+        let n = parse_uri("tuic://uuid:pw@t.com:443?congestion_control=bbr&alpn=h3&sni=t.com#Tu")
+            .unwrap();
         assert_eq!(n.outbound["uuid"], "uuid");
         assert_eq!(n.outbound["password"], "pw");
         let n = parse_uri("wireguard://cHJpdg%3D@1.1.1.1:51820?publickey=cHVi&address=10.0.0.2,fd00::2&reserved=1,2,3#W").unwrap();

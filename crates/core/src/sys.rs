@@ -7,12 +7,19 @@ pub(crate) mod proxy;
 type ServiceDns = (String, Vec<String>);
 
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn dns_restore_plan(previous: &[ServiceDns], current: &[ServiceDns]) -> (Vec<ServiceDns>, Vec<String>) {
+pub(crate) fn dns_restore_plan(
+    previous: &[ServiceDns],
+    current: &[ServiceDns],
+) -> (Vec<ServiceDns>, Vec<String>) {
     let mut restore = Vec::new();
     let mut missing = Vec::new();
     for service in previous {
         match current.iter().find(|s| s.0 == service.0) {
-            Some((_, servers)) if servers.len() == 1 && servers[0] == crate::config::TUN_DNS && *servers != service.1 => {
+            Some((_, servers))
+                if servers.len() == 1
+                    && servers[0] == crate::config::TUN_DNS
+                    && *servers != service.1 =>
+            {
                 restore.push(service.clone());
             }
             None => missing.push(service.0.clone()),
@@ -25,7 +32,9 @@ pub(crate) fn dns_restore_plan(previous: &[ServiceDns], current: &[ServiceDns]) 
 #[cfg(test)]
 #[test]
 fn dns_recovery_restores_only_services_still_using_tun() {
-    let previous: Vec<ServiceDns> = ["wifi", "ethernet", "dock"].map(|s| (s.into(), vec![])).into();
+    let previous: Vec<ServiceDns> = ["wifi", "ethernet", "dock"]
+        .map(|s| (s.into(), vec![]))
+        .into();
     let current = vec![
         ("wifi".into(), vec![crate::config::TUN_DNS.into()]),
         ("ethernet".into(), vec!["1.1.1.1".into()]),
@@ -67,14 +76,26 @@ mod imp {
             INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, InternetSetOptionW,
         };
         unsafe {
-            InternetSetOptionW(std::ptr::null(), INTERNET_OPTION_SETTINGS_CHANGED, std::ptr::null(), 0);
-            InternetSetOptionW(std::ptr::null(), INTERNET_OPTION_REFRESH, std::ptr::null(), 0);
+            InternetSetOptionW(
+                std::ptr::null(),
+                INTERNET_OPTION_SETTINGS_CHANGED,
+                std::ptr::null(),
+                0,
+            );
+            InternetSetOptionW(
+                std::ptr::null(),
+                INTERNET_OPTION_REFRESH,
+                std::ptr::null(),
+                0,
+            );
         }
     }
 
     pub fn set_system_proxy(server: &str, bypass: &str) -> Result<()> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let (key, _) = hkcu.create_subkey(INTERNET_SETTINGS).context("open Internet Settings")?;
+        let (key, _) = hkcu
+            .create_subkey(INTERNET_SETTINGS)
+            .context("open Internet Settings")?;
         key.set_value("ProxyEnable", &1u32)?;
         key.set_value("ProxyServer", &server.to_string())?;
         key.set_value("ProxyOverride", &bypass.to_string())?;
@@ -84,7 +105,9 @@ mod imp {
 
     pub fn clear_system_proxy() -> Result<()> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let (key, _) = hkcu.create_subkey(INTERNET_SETTINGS).context("open Internet Settings")?;
+        let (key, _) = hkcu
+            .create_subkey(INTERNET_SETTINGS)
+            .context("open Internet Settings")?;
         key.set_value("ProxyEnable", &0u32)?;
         notify_wininet();
         Ok(())
@@ -97,7 +120,9 @@ mod imp {
         };
         SysProxyState {
             enabled: key.get_value::<u32, _>("ProxyEnable").unwrap_or(0) == 1,
-            server: key.get_value::<String, _>("ProxyServer").unwrap_or_default(),
+            server: key
+                .get_value::<String, _>("ProxyServer")
+                .unwrap_or_default(),
         }
     }
 
@@ -148,7 +173,10 @@ mod imp {
     }
 
     fn wide(s: &str) -> Vec<u16> {
-        std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(Some(0))
+            .collect()
     }
 
     /// Starts a new elevated instance of the current executable (UAC prompt).
@@ -248,7 +276,10 @@ mod imp {
     }
 
     fn xml_escape(s: &str) -> String {
-        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
     }
 
     /// Creates (or removes) a logon task that starts the app with the highest
@@ -298,7 +329,14 @@ mod imp {
             bytes.extend_from_slice(&u.to_le_bytes());
         }
         std::fs::write(&path, bytes)?;
-        let out = schtasks(&["/Create", "/TN", name, "/XML", &path.to_string_lossy(), "/F"]);
+        let out = schtasks(&[
+            "/Create",
+            "/TN",
+            name,
+            "/XML",
+            &path.to_string_lossy(),
+            "/F",
+        ]);
         let _ = std::fs::remove_file(&path);
         let out = out?;
         if !out.status.success() {
@@ -308,7 +346,9 @@ mod imp {
     }
 
     pub fn elevated_login_task_exists(name: &str) -> bool {
-        schtasks(&["/Query", "/TN", name]).map(|o| o.status.success()).unwrap_or(false)
+        schtasks(&["/Query", "/TN", name])
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     }
 
     /// Sets the per-app GPU preference Windows applies to `exe` (the same
@@ -366,7 +406,12 @@ mod imp {
         use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
         let mut buf = [0u16; 85];
         let n = unsafe {
-            LCIDToLocaleName(GetUserDefaultUILanguage() as u32, buf.as_mut_ptr(), buf.len() as i32, 0)
+            LCIDToLocaleName(
+                GetUserDefaultUILanguage() as u32,
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+                0,
+            )
         };
         if n <= 1 {
             return "en-US".into();
@@ -388,7 +433,10 @@ mod imp {
     include!("sys/proxy_linux.rs");
 
     fn run(cmd: &str, args: &[&str]) -> Result<String> {
-        let out = Command::new(cmd).args(args).output().with_context(|| format!("run {cmd}"))?;
+        let out = Command::new(cmd)
+            .args(args)
+            .output()
+            .with_context(|| format!("run {cmd}"))?;
         if !out.status.success() {
             bail!("{cmd}: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
@@ -396,7 +444,9 @@ mod imp {
     }
 
     fn home() -> PathBuf {
-        std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
     }
 
     /// `localhost;127.*;<local>` (Windows style) -> individual host patterns.
@@ -405,7 +455,13 @@ mod imp {
             .split([';', ','])
             .map(str::trim)
             .filter(|h| !h.is_empty())
-            .map(|h| if h == "<local>" { "*.local".to_string() } else { h.to_string() })
+            .map(|h| {
+                if h == "<local>" {
+                    "*.local".to_string()
+                } else {
+                    h.to_string()
+                }
+            })
             .collect()
     }
 
@@ -432,8 +488,15 @@ mod imp {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = run("networksetup", &args)?;
         let lower = out.to_ascii_lowercase();
-        if lower.contains("** error") || lower.contains("requires admin") || lower.contains("privilege") {
-            bail!("networksetup {}: {}", args.first().copied().unwrap_or_default(), out.trim());
+        if lower.contains("** error")
+            || lower.contains("requires admin")
+            || lower.contains("privilege")
+        {
+            bail!(
+                "networksetup {}: {}",
+                args.first().copied().unwrap_or_default(),
+                out.trim()
+            );
         }
         Ok(())
     }
@@ -456,13 +519,24 @@ mod imp {
         let quote = |a: &str| format!("'{}'", a.replace('\'', "'\\''"));
         let script = commands
             .iter()
-            .map(|c| format!("/usr/sbin/networksetup {}", c.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")))
+            .map(|c| {
+                format!(
+                    "/usr/sbin/networksetup {}",
+                    c.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
+                )
+            })
             .collect::<Vec<_>>()
             .join(" ; ");
         let script = script.replace('\\', "\\\\").replace('"', "\\\"");
-        run("osascript", &["-e", &format!("do shell script \"{script}\" with administrator privileges")])
-            .map(|_| ())
-            .context("the administrator prompt was cancelled")
+        run(
+            "osascript",
+            &[
+                "-e",
+                &format!("do shell script \"{script}\" with administrator privileges"),
+            ],
+        )
+        .map(|_| ())
+        .context("the administrator prompt was cancelled")
     }
 
     /// Every enabled service gets the proxy, so it follows Wi-Fi, Ethernet or a dock.
@@ -475,10 +549,23 @@ mod imp {
         }
         let mut commands = Vec::new();
         for svc in network_services()? {
-            for kind in ["-setwebproxy", "-setsecurewebproxy", "-setsocksfirewallproxy"] {
-                commands.push(vec![kind.to_string(), svc.clone(), host.to_string(), port.to_string()]);
+            for kind in [
+                "-setwebproxy",
+                "-setsecurewebproxy",
+                "-setsocksfirewallproxy",
+            ] {
+                commands.push(vec![
+                    kind.to_string(),
+                    svc.clone(),
+                    host.to_string(),
+                    port.to_string(),
+                ]);
             }
-            for kind in ["-setwebproxystate", "-setsecurewebproxystate", "-setsocksfirewallproxystate"] {
+            for kind in [
+                "-setwebproxystate",
+                "-setsecurewebproxystate",
+                "-setsocksfirewallproxystate",
+            ] {
                 commands.push(vec![kind.to_string(), svc.clone(), "on".into()]);
             }
             let mut bypass = vec!["-setproxybypassdomains".to_string(), svc.clone()];
@@ -497,7 +584,14 @@ mod imp {
         }
         let (ok, state) = taken();
         if !ok {
-            bail!("macOS did not take the proxy setting (now: {})", if state.enabled { state.server.as_str() } else { "off" });
+            bail!(
+                "macOS did not take the proxy setting (now: {})",
+                if state.enabled {
+                    state.server.as_str()
+                } else {
+                    "off"
+                }
+            );
         }
         Ok(())
     }
@@ -506,7 +600,11 @@ mod imp {
     pub fn clear_system_proxy() -> Result<()> {
         let mut commands = Vec::new();
         for svc in network_services()? {
-            for kind in ["-setwebproxystate", "-setsecurewebproxystate", "-setsocksfirewallproxystate"] {
+            for kind in [
+                "-setwebproxystate",
+                "-setsecurewebproxystate",
+                "-setsocksfirewallproxystate",
+            ] {
                 commands.push(vec![kind.to_string(), svc.clone(), "off".into()]);
             }
         }
@@ -524,7 +622,11 @@ mod imp {
         let mut servers = Vec::new();
         for line in out.lines() {
             // "  nameserver[0] : 192.168.1.1" (IPv6 may carry "%en0").
-            let Some((_, ip)) = line.trim().strip_prefix("nameserver[").and_then(|r| r.split_once(" : ")) else {
+            let Some((_, ip)) = line
+                .trim()
+                .strip_prefix("nameserver[")
+                .and_then(|r| r.split_once(" : "))
+            else {
                 continue;
             };
             if let Ok(ip) = ip.trim().split('%').next().unwrap_or_default().parse() {
@@ -543,12 +645,18 @@ mod imp {
         let mut out = Vec::new();
         for svc in network_services()? {
             let text = run("networksetup", &["-getdnsservers", &svc])?;
-            let servers = if text.trim().starts_with("There aren't any DNS Servers set on ") {
+            let servers = if text
+                .trim()
+                .starts_with("There aren't any DNS Servers set on ")
+            {
                 Vec::new()
             } else {
                 let mut servers = Vec::new();
                 for line in text.lines().map(str::trim) {
-                    line.split('%').next().unwrap_or("").parse::<std::net::IpAddr>()
+                    line.split('%')
+                        .next()
+                        .unwrap_or("")
+                        .parse::<std::net::IpAddr>()
                         .with_context(|| format!("read DNS settings for {svc}: {line}"))?;
                     servers.push(line.to_owned());
                 }
@@ -596,7 +704,12 @@ mod imp {
         let out = run("scutil", &["--proxy"]).unwrap_or_default();
         let field = |k: &str| {
             out.lines()
-                .find_map(|l| l.trim().strip_prefix(k).and_then(|v| v.trim().strip_prefix(':')).map(|v| v.trim().to_string()))
+                .find_map(|l| {
+                    l.trim()
+                        .strip_prefix(k)
+                        .and_then(|v| v.trim().strip_prefix(':'))
+                        .map(|v| v.trim().to_string())
+                })
                 .unwrap_or_default()
         };
         SysProxyState {
@@ -607,7 +720,9 @@ mod imp {
 
     #[cfg(target_os = "macos")]
     fn launch_agent(name: &str) -> PathBuf {
-        home().join("Library/LaunchAgents").join(format!("app.boxpilot.{name}.plist"))
+        home()
+            .join("Library/LaunchAgents")
+            .join(format!("app.boxpilot.{name}.plist"))
     }
 
     #[cfg(target_os = "macos")]
@@ -657,7 +772,10 @@ mod imp {
 
     #[cfg(target_os = "macos")]
     pub fn grant_tun_privilege(core: &Path) -> Result<()> {
-        let p = core.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+        let p = core
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
         let script = format!(
             "do shell script \"chown root:wheel \" & quoted form of \"{p}\" & \" && chmod u+s \" & quoted form of \"{p}\" with administrator privileges"
         );
@@ -692,15 +810,23 @@ mod imp {
         };
 
         // Tier 1: self-describing TLV walk of net.inet.{tcp,udp}.pcblist_n.
-        let need_tcp = conns.iter().any(|c| c.process().is_empty() && c.metadata.network.eq_ignore_ascii_case("tcp"));
-        let need_udp = conns.iter().any(|c| c.process().is_empty() && c.metadata.network.eq_ignore_ascii_case("udp"));
+        let need_tcp = conns
+            .iter()
+            .any(|c| c.process().is_empty() && c.metadata.network.eq_ignore_ascii_case("tcp"));
+        let need_udp = conns
+            .iter()
+            .any(|c| c.process().is_empty() && c.metadata.network.eq_ignore_ascii_case("udp"));
         let tcp_entries = if need_tcp {
-            sysctl_raw(c"net.inet.tcp.pcblist_n").map(|b| super::darwin_proc::parse_pcblist_tlv(&b)).unwrap_or_default()
+            sysctl_raw(c"net.inet.tcp.pcblist_n")
+                .map(|b| super::darwin_proc::parse_pcblist_tlv(&b))
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
         let udp_entries = if need_udp {
-            sysctl_raw(c"net.inet.udp.pcblist_n").map(|b| super::darwin_proc::parse_pcblist_tlv(&b)).unwrap_or_default()
+            sysctl_raw(c"net.inet.udp.pcblist_n")
+                .map(|b| super::darwin_proc::parse_pcblist_tlv(&b))
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -710,7 +836,9 @@ mod imp {
             if !c.process().is_empty() {
                 continue;
             }
-            let Ok(src_port) = c.metadata.source_port.parse::<u16>() else { continue };
+            let Ok(src_port) = c.metadata.source_port.parse::<u16>() else {
+                continue;
+            };
             let src_ip: Option<IpAddr> = c.metadata.source_ip.parse().ok();
             let dst_ip: Option<IpAddr> = c.metadata.destination_ip.parse().ok();
             let dst_port: Option<u16> = c.metadata.destination_port.parse().ok();
@@ -719,7 +847,9 @@ mod imp {
             } else {
                 &tcp_entries
             };
-            if let Some(entry) = super::darwin_proc::match_entry(entries, src_ip, src_port, dst_ip, dst_port) {
+            if let Some(entry) =
+                super::darwin_proc::match_entry(entries, src_ip, src_port, dst_ip, dst_port)
+            {
                 let path = (entry.effective_pid != 0 && entry.effective_pid != entry.pid)
                     .then(|| resolve_pid(entry.effective_pid))
                     .flatten()
@@ -742,10 +872,15 @@ mod imp {
                     if !c.process().is_empty() {
                         continue;
                     }
-                    let Ok(src_port) = c.metadata.source_port.parse::<u16>() else { continue };
+                    let Ok(src_port) = c.metadata.source_port.parse::<u16>() else {
+                        continue;
+                    };
                     let src_ip: Option<IpAddr> = c.metadata.source_ip.parse().ok();
-                    if let Some((pid, cmd)) = super::darwin_proc::match_lsof(&entries, src_ip, src_port) {
-                        c.metadata.process_path = resolve_pid(pid).unwrap_or_else(|| cmd.to_string());
+                    if let Some((pid, cmd)) =
+                        super::darwin_proc::match_lsof(&entries, src_ip, src_port)
+                    {
+                        c.metadata.process_path =
+                            resolve_pid(pid).unwrap_or_else(|| cmd.to_string());
                     }
                 }
             }
@@ -756,7 +891,13 @@ mod imp {
     fn sysctl_raw(name: &std::ffi::CStr) -> Option<Vec<u8>> {
         let mut len: libc::size_t = 0;
         let rc = unsafe {
-            libc::sysctlbyname(name.as_ptr(), std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0)
+            libc::sysctlbyname(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
         };
         if rc != 0 || len < 24 {
             return None;
@@ -765,7 +906,13 @@ mod imp {
         let mut cap = len.saturating_add(len / 4).max(len + 4096);
         let mut buf = vec![0u8; cap];
         let rc = unsafe {
-            libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut cap, std::ptr::null_mut(), 0)
+            libc::sysctlbyname(
+                name.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                &mut cap,
+                std::ptr::null_mut(),
+                0,
+            )
         };
         if rc != 0 {
             return None;
@@ -777,11 +924,25 @@ mod imp {
     #[cfg(target_os = "macos")]
     fn macos_pid_path(pid: u32) -> Option<String> {
         unsafe extern "C" {
-            fn proc_pidpath(pid: libc::c_int, buffer: *mut libc::c_void, buffersize: u32) -> libc::c_int;
-            fn proc_name(pid: libc::c_int, buffer: *mut libc::c_void, buffersize: u32) -> libc::c_int;
+            fn proc_pidpath(
+                pid: libc::c_int,
+                buffer: *mut libc::c_void,
+                buffersize: u32,
+            ) -> libc::c_int;
+            fn proc_name(
+                pid: libc::c_int,
+                buffer: *mut libc::c_void,
+                buffersize: u32,
+            ) -> libc::c_int;
         }
         let mut buf = [0u8; 4096];
-        let n = unsafe { proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        let n = unsafe {
+            proc_pidpath(
+                pid as libc::c_int,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+            )
+        };
         if n > 0 {
             if let Ok(s) = std::str::from_utf8(&buf[..n as usize]) {
                 let s = s.trim_end_matches('\0');
@@ -791,7 +952,13 @@ mod imp {
             }
         }
         let mut name_buf = [0u8; 256];
-        let n = unsafe { proc_name(pid as libc::c_int, name_buf.as_mut_ptr().cast(), name_buf.len() as u32) };
+        let n = unsafe {
+            proc_name(
+                pid as libc::c_int,
+                name_buf.as_mut_ptr().cast(),
+                name_buf.len() as u32,
+            )
+        };
         if n > 0 {
             if let Ok(s) = std::str::from_utf8(&name_buf[..n as usize]) {
                 let s = s.trim_end_matches('\0');
@@ -814,20 +981,32 @@ mod imp {
     /// often leave out the sbin directories, and pkexec looks nothing up.
     #[cfg(not(target_os = "macos"))]
     fn system_tool(name: &str) -> Option<PathBuf> {
-        ["/usr/sbin", "/sbin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/local/bin"]
-            .iter()
-            .map(|d| Path::new(d).join(name))
-            .find(|p| p.is_file())
+        [
+            "/usr/sbin",
+            "/sbin",
+            "/usr/bin",
+            "/bin",
+            "/usr/local/sbin",
+            "/usr/local/bin",
+        ]
+        .iter()
+        .map(|d| Path::new(d).join(name))
+        .find(|p| p.is_file())
     }
 
     #[cfg(not(target_os = "macos"))]
     fn kwriteconfig(args: &[&str]) -> Result<()> {
-        run("kwriteconfig6", args).or_else(|_| run("kwriteconfig5", args)).map(|_| ())
+        run("kwriteconfig6", args)
+            .or_else(|_| run("kwriteconfig5", args))
+            .map(|_| ())
     }
 
     #[cfg(not(target_os = "macos"))]
     fn kreadconfig(args: &[&str]) -> Option<String> {
-        run("kreadconfig6", args).or_else(|_| run("kreadconfig5", args)).ok().map(|s| s.trim().to_string())
+        run("kreadconfig6", args)
+            .or_else(|_| run("kreadconfig5", args))
+            .ok()
+            .map(|s| s.trim().to_string())
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -838,7 +1017,17 @@ mod imp {
     /// KDE's proxy (KIO apps, and Chromium-based browsers on KDE).
     #[cfg(not(target_os = "macos"))]
     fn set_kde_proxy(host: &str, port: &str, hosts: &[String]) -> Result<()> {
-        let k = |key: &str, value: &str| kwriteconfig(&["--file", "kioslaverc", "--group", "Proxy Settings", "--key", key, value]);
+        let k = |key: &str, value: &str| {
+            kwriteconfig(&[
+                "--file",
+                "kioslaverc",
+                "--group",
+                "Proxy Settings",
+                "--key",
+                key,
+                value,
+            ])
+        };
         k("ProxyType", "1")?;
         k("httpProxy", &format!("http://{host} {port}"))?;
         k("httpsProxy", &format!("http://{host} {port}"))?;
@@ -853,7 +1042,12 @@ mod imp {
     fn reload_kio() {
         let _ = run(
             "dbus-send",
-            &["--type=signal", "/KIO/Scheduler", "org.kde.KIO.Scheduler.reparseSlaveConfiguration", "string:"],
+            &[
+                "--type=signal",
+                "/KIO/Scheduler",
+                "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+                "string:",
+            ],
         );
     }
 
@@ -865,7 +1059,14 @@ mod imp {
             gsettings(&["set", &schema, "host", host])?;
             gsettings(&["set", &schema, "port", port])?;
         }
-        let ignore = format!("[{}]", hosts.iter().map(|h| format!("'{h}'")).collect::<Vec<_>>().join(", "));
+        let ignore = format!(
+            "[{}]",
+            hosts
+                .iter()
+                .map(|h| format!("'{h}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         gsettings(&["set", "org.gnome.system.proxy", "ignore-hosts", &ignore])?;
         gsettings(&["set", "org.gnome.system.proxy", "mode", "manual"])
     }
@@ -879,20 +1080,32 @@ mod imp {
         let kde = set_kde_proxy(host, port, &hosts);
         let gnome = set_gnome_proxy(host, port, &hosts);
         match (kde, gnome) {
-            (Err(k), Err(g)) => bail!("no desktop proxy settings could be changed (KDE: {k:#}; GNOME: {g:#})"),
+            (Err(k), Err(g)) => {
+                bail!("no desktop proxy settings could be changed (KDE: {k:#}; GNOME: {g:#})")
+            }
             _ => Ok(()),
         }
     }
 
     #[cfg(not(target_os = "macos"))]
     pub fn clear_system_proxy() -> Result<()> {
-        let kde = kwriteconfig(&["--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0"]);
+        let kde = kwriteconfig(&[
+            "--file",
+            "kioslaverc",
+            "--group",
+            "Proxy Settings",
+            "--key",
+            "ProxyType",
+            "0",
+        ]);
         if kde.is_ok() {
             reload_kio();
         }
         let gnome = gsettings(&["set", "org.gnome.system.proxy", "mode", "none"]);
         match (kde, gnome) {
-            (Err(k), Err(g)) => bail!("no desktop proxy settings could be changed (KDE: {k:#}; GNOME: {g:#})"),
+            (Err(k), Err(g)) => {
+                bail!("no desktop proxy settings could be changed (KDE: {k:#}; GNOME: {g:#})")
+            }
             _ => Ok(()),
         }
     }
@@ -901,11 +1114,24 @@ mod imp {
     #[cfg(not(target_os = "macos"))]
     pub fn system_proxy_state() -> SysProxyState {
         if is_kde() {
-            let get = |key: &str| kreadconfig(&["--file", "kioslaverc", "--group", "Proxy Settings", "--key", key]).unwrap_or_default();
+            let get = |key: &str| {
+                kreadconfig(&[
+                    "--file",
+                    "kioslaverc",
+                    "--group",
+                    "Proxy Settings",
+                    "--key",
+                    key,
+                ])
+                .unwrap_or_default()
+            };
             // "http://127.0.0.1 7890"
             let http = get("httpProxy");
             let server = http.trim_start_matches("http://").replacen(' ', ":", 1);
-            return SysProxyState { enabled: get("ProxyType") == "1", server };
+            return SysProxyState {
+                enabled: get("ProxyType") == "1",
+                server,
+            };
         }
         let get = |schema: &str, key: &str| {
             run("gsettings", &["get", schema, key])
@@ -927,7 +1153,9 @@ mod imp {
         let config = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home().join(".config"));
-        config.join("autostart").join(format!("{}.desktop", name.to_ascii_lowercase()))
+        config
+            .join("autostart")
+            .join(format!("{}.desktop", name.to_ascii_lowercase()))
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -956,7 +1184,8 @@ mod imp {
     #[cfg(not(target_os = "macos"))]
     pub fn core_tun_privileged(core: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
-        let setuid_root = std::fs::metadata(core).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o4000 != 0);
+        let setuid_root =
+            std::fs::metadata(core).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o4000 != 0);
         (setuid_root || has_net_admin_cap(core)) && !nosuid_mount(core)
     }
 
@@ -965,10 +1194,17 @@ mod imp {
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     fn has_net_admin_cap(core: &Path) -> bool {
         use std::os::unix::ffi::OsStrExt as _;
-        let Ok(path) = std::ffi::CString::new(core.as_os_str().as_bytes()) else { return false };
+        let Ok(path) = std::ffi::CString::new(core.as_os_str().as_bytes()) else {
+            return false;
+        };
         let mut buf = [0u8; 32];
         let n = unsafe {
-            libc::getxattr(path.as_ptr(), c"security.capability".as_ptr(), buf.as_mut_ptr().cast(), buf.len())
+            libc::getxattr(
+                path.as_ptr(),
+                c"security.capability".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
         };
         n > 0 && caps_allow_tun(&buf[..n as usize])
     }
@@ -1001,7 +1237,9 @@ mod imp {
     #[cfg(not(target_os = "macos"))]
     fn nosuid_mount(core: &Path) -> bool {
         use std::os::unix::ffi::OsStrExt as _;
-        let Ok(path) = std::ffi::CString::new(core.as_os_str().as_bytes()) else { return false };
+        let Ok(path) = std::ffi::CString::new(core.as_os_str().as_bytes()) else {
+            return false;
+        };
         let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
         unsafe { libc::statvfs(path.as_ptr(), &mut st) == 0 && st.f_flag & libc::ST_NOSUID != 0 }
     }
@@ -1032,14 +1270,19 @@ mod imp {
     #[cfg(not(target_os = "macos"))]
     pub fn grant_tun_privilege_hint(core: &Path) -> String {
         let quote = |a: &str| {
-            if a.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=,".contains(c)) {
+            if a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/._-+=,".contains(c))
+            {
                 a.to_string()
             } else {
                 format!("'{}'", a.replace('\'', "'\\''"))
             }
         };
         let cmd = grant_command(core);
-        format!("sudo {}", cmd.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "))
+        format!(
+            "sudo {}",
+            cmd.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
+        )
     }
 
     /// Asks for the administrator password through polkit. Without a polkit
@@ -1049,11 +1292,17 @@ mod imp {
     #[cfg(not(target_os = "macos"))]
     pub fn grant_tun_privilege(core: &Path) -> Result<()> {
         if nosuid_mount(core) {
-            bail!("{} is on a filesystem mounted nosuid, where Linux ignores the TUN permission", core.display());
+            bail!(
+                "{} is on a filesystem mounted nosuid, where Linux ignores the TUN permission",
+                core.display()
+            );
         }
         let cmd = grant_command(core);
         if let Some(pkexec) = system_tool("pkexec") {
-            let out = Command::new(&pkexec).args(&cmd).output().context("run pkexec")?;
+            let out = Command::new(&pkexec)
+                .args(&cmd)
+                .output()
+                .context("run pkexec")?;
             if out.status.success() {
                 return Ok(());
             }
@@ -1104,10 +1353,17 @@ mod imp {
             return Ok(());
         }
         let err = String::from_utf8_lossy(&out.stderr);
-        if err.contains("incorrect password") || err.contains("Sorry, try again") || err.contains("no password was provided") {
+        if err.contains("incorrect password")
+            || err.contains("Sorry, try again")
+            || err.contains("no password was provided")
+        {
             bail!(WRONG_PASSWORD);
         }
-        let err: Vec<&str> = err.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let err: Vec<&str> = err
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
         bail!("sudo: {}", err.join(" "))
     }
 
@@ -1115,7 +1371,9 @@ mod imp {
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn xml_escape(s: &str) -> String {
-        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
     }
 
     /// Splits `"path with spaces" --flag` into arguments.
@@ -1190,7 +1448,10 @@ mod imp {
         {
             let _ = dark;
             // GNOME 47+: one of libadwaita's named accents.
-            if let Ok(v) = run("gsettings", &["get", "org.gnome.desktop.interface", "accent-color"]) {
+            if let Ok(v) = run(
+                "gsettings",
+                &["get", "org.gnome.desktop.interface", "accent-color"],
+            ) {
                 let c = match v.trim().trim_matches('\'') {
                     "blue" => Some(0x3584E4),
                     "teal" => Some(0x2190A4),
@@ -1212,7 +1473,9 @@ mod imp {
                 .map(PathBuf::from)
                 .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
             let text = std::fs::read_to_string(home.join("kdeglobals")).ok()?;
-            let value = text.lines().find_map(|l| l.trim().strip_prefix("AccentColor="))?;
+            let value = text
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("AccentColor="))?;
             let mut parts = value.split(',').map(|p| p.trim().parse::<u32>().ok());
             let (r, g, b) = (parts.next()??, parts.next()??, parts.next()??);
             Some((r & 0xFF) << 16 | (g & 0xFF) << 8 | (b & 0xFF))
@@ -1227,11 +1490,14 @@ mod imp {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            run("gsettings", &["get", "org.gnome.desktop.interface", "text-scaling-factor"])
-                .ok()
-                .and_then(|v| v.trim().parse::<f32>().ok())
-                .map(|f| f.clamp(0.5, 3.0))
-                .unwrap_or(1.0)
+            run(
+                "gsettings",
+                &["get", "org.gnome.desktop.interface", "text-scaling-factor"],
+            )
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .map(|f| f.clamp(0.5, 3.0))
+            .unwrap_or(1.0)
         }
     }
 
@@ -1293,7 +1559,10 @@ mod darwin_proc {
 
     fn normalize_ip(ip: IpAddr) -> IpAddr {
         match ip {
-            IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+            IpAddr::V6(v6) => v6
+                .to_ipv4_mapped()
+                .map(IpAddr::V4)
+                .unwrap_or(IpAddr::V6(v6)),
             v4 => v4,
         }
     }
@@ -1302,7 +1571,8 @@ mod darwin_proc {
         if rec.len() < INPCB_MIN_LEN {
             return None;
         }
-        let remote_port = u16::from_be_bytes([rec[INPCB_FOREIGN_PORT], rec[INPCB_FOREIGN_PORT + 1]]);
+        let remote_port =
+            u16::from_be_bytes([rec[INPCB_FOREIGN_PORT], rec[INPCB_FOREIGN_PORT + 1]]);
         let local_port = u16::from_be_bytes([rec[INPCB_LOCAL_PORT], rec[INPCB_LOCAL_PORT + 1]]);
         let vflag = rec[INPCB_VFLAG];
         if vflag & 0x01 != 0 {
@@ -1312,9 +1582,18 @@ mod darwin_proc {
             let local = IpAddr::from([rec[l], rec[l + 1], rec[l + 2], rec[l + 3]]);
             Some((local, local_port, remote, remote_port))
         } else if vflag & 0x02 != 0 {
-            let f: [u8; 16] = rec[INPCB_FOREIGN_ADDR..INPCB_FOREIGN_ADDR + 16].try_into().ok()?;
-            let l: [u8; 16] = rec[INPCB_LOCAL_ADDR..INPCB_LOCAL_ADDR + 16].try_into().ok()?;
-            Some((normalize_ip(IpAddr::from(l)), local_port, normalize_ip(IpAddr::from(f)), remote_port))
+            let f: [u8; 16] = rec[INPCB_FOREIGN_ADDR..INPCB_FOREIGN_ADDR + 16]
+                .try_into()
+                .ok()?;
+            let l: [u8; 16] = rec[INPCB_LOCAL_ADDR..INPCB_LOCAL_ADDR + 16]
+                .try_into()
+                .ok()?;
+            Some((
+                normalize_ip(IpAddr::from(l)),
+                local_port,
+                normalize_ip(IpAddr::from(f)),
+                remote_port,
+            ))
         } else {
             None
         }
@@ -1335,8 +1614,10 @@ mod darwin_proc {
         let flush = |entries: &mut Vec<PcbEntry>,
                      inpcb: &mut Option<(IpAddr, u16, IpAddr, u16)>,
                      pids: &mut Option<(u32, u32)>| {
-            if let (Some((local_addr, local_port, remote_addr, remote_port)), Some((pid, effective_pid))) =
-                (inpcb.take(), pids.take())
+            if let (
+                Some((local_addr, local_port, remote_addr, remote_port)),
+                Some((pid, effective_pid)),
+            ) = (inpcb.take(), pids.take())
             {
                 if pid != 0 || effective_pid != 0 {
                     entries.push(PcbEntry {
@@ -1356,8 +1637,10 @@ mod darwin_proc {
 
         let mut pos = hdr_len;
         while pos + 8 <= buf.len() {
-            let rec_len = u32::from_ne_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
-            let rec_kind = u32::from_ne_bytes([buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]]);
+            let rec_len =
+                u32::from_ne_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
+            let rec_kind =
+                u32::from_ne_bytes([buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]]);
             if rec_len < 8 || pos + rec_len > buf.len() {
                 break;
             }
@@ -1464,7 +1747,10 @@ mod darwin_proc {
         let ip = if host == "*" {
             None
         } else {
-            host.split('%').next().and_then(|s| s.parse::<IpAddr>().ok()).map(normalize_ip)
+            host.split('%')
+                .next()
+                .and_then(|s| s.parse::<IpAddr>().ok())
+                .map(normalize_ip)
         };
         Some((ip, port))
     }
@@ -1474,7 +1760,9 @@ mod darwin_proc {
         let mut pid = 0u32;
         let mut cmd = String::new();
         for line in output.lines() {
-            let Some(first) = line.as_bytes().first() else { continue };
+            let Some(first) = line.as_bytes().first() else {
+                continue;
+            };
             let rest = &line[1..];
             match first {
                 b'p' => {
@@ -1486,7 +1774,12 @@ mod darwin_proc {
                 }
                 b'n' if pid != 0 => {
                     if let Some((local_ip, local_port)) = parse_lsof_endpoint(rest) {
-                        entries.push(LsofEntry { pid, cmd: cmd.clone(), local_ip, local_port });
+                        entries.push(LsofEntry {
+                            pid,
+                            cmd: cmd.clone(),
+                            local_ip,
+                            local_port,
+                        });
                     }
                 }
                 _ => {}
@@ -1495,7 +1788,11 @@ mod darwin_proc {
         entries
     }
 
-    pub fn match_lsof(entries: &[LsofEntry], src_ip: Option<IpAddr>, src_port: u16) -> Option<(u32, &str)> {
+    pub fn match_lsof(
+        entries: &[LsofEntry],
+        src_ip: Option<IpAddr>,
+        src_port: u16,
+    ) -> Option<(u32, &str)> {
         let src_ip = src_ip.map(normalize_ip);
         let mut fallback: Option<(u32, &str)> = None;
         for e in entries {
@@ -1532,7 +1829,8 @@ mod darwin_proc {
             // Simulate a future macOS 27 kernel where xinpcb_n = 120, xsocket_n = 128,
             // and extra xsockbuf/xtcpcb records total 320 bytes (well beyond sing-box's 408+208).
             push_record(&mut buf, XSO_INPCB, 120, |r| {
-                r[INPCB_FOREIGN_PORT..INPCB_FOREIGN_PORT + 2].copy_from_slice(&7890u16.to_be_bytes());
+                r[INPCB_FOREIGN_PORT..INPCB_FOREIGN_PORT + 2]
+                    .copy_from_slice(&7890u16.to_be_bytes());
                 r[INPCB_LOCAL_PORT..INPCB_LOCAL_PORT + 2].copy_from_slice(&54321u16.to_be_bytes());
                 r[INPCB_VFLAG] = 0x01;
                 r[INPCB_FOREIGN_ADDR + INPCB_IPV4_OFF..INPCB_FOREIGN_ADDR + INPCB_IPV4_OFF + 4]
@@ -1542,12 +1840,14 @@ mod darwin_proc {
             });
             push_record(&mut buf, XSO_SOCKET, 128, |r| {
                 r[XSOCKET_LAST_PID..XSOCKET_LAST_PID + 4].copy_from_slice(&4242u32.to_ne_bytes());
-                r[XSOCKET_EFFECTIVE_PID..XSOCKET_EFFECTIVE_PID + 4].copy_from_slice(&4242u32.to_ne_bytes());
+                r[XSOCKET_EFFECTIVE_PID..XSOCKET_EFFECTIVE_PID + 4]
+                    .copy_from_slice(&4242u32.to_ne_bytes());
             });
             push_record(&mut buf, 0x020, 320, |_| {}); // enlarged XSO_TCPCB
             // Second IPv6 socket (e.g. TUN connection).
             push_record(&mut buf, XSO_INPCB, 120, |r| {
-                r[INPCB_FOREIGN_PORT..INPCB_FOREIGN_PORT + 2].copy_from_slice(&443u16.to_be_bytes());
+                r[INPCB_FOREIGN_PORT..INPCB_FOREIGN_PORT + 2]
+                    .copy_from_slice(&443u16.to_be_bytes());
                 r[INPCB_LOCAL_PORT..INPCB_LOCAL_PORT + 2].copy_from_slice(&60000u16.to_be_bytes());
                 r[INPCB_VFLAG] = 0x02;
                 r[INPCB_FOREIGN_ADDR + 15] = 2;
@@ -1575,8 +1875,14 @@ mod darwin_proc {
             .expect("should match mixed-in loopback socket by local (ip, port)");
             assert_eq!(m.pid, 4242);
 
-            let m2 = match_entry(&entries, Some("::1".parse().unwrap()), 60000, Some("::2".parse().unwrap()), Some(443))
-                .expect("should match IPv6 4-tuple");
+            let m2 = match_entry(
+                &entries,
+                Some("::1".parse().unwrap()),
+                60000,
+                Some("::2".parse().unwrap()),
+                Some(443),
+            )
+            .expect("should match IPv6 4-tuple");
             assert_eq!(m2.pid, 9001);
         }
 
@@ -1585,8 +1891,14 @@ mod darwin_proc {
             let sample = "p1234\ncGoogle\\x20Chrome\nn127.0.0.1:54321->127.0.0.1:7890\np5678\ncSafari\nn[::1]:61234->[::1]:7890\n";
             let entries = parse_lsof(sample);
             assert_eq!(entries.len(), 2);
-            assert_eq!(match_lsof(&entries, Some("127.0.0.1".parse().unwrap()), 54321), Some((1234, "Google Chrome")));
-            assert_eq!(match_lsof(&entries, Some("::1".parse().unwrap()), 61234), Some((5678, "Safari")));
+            assert_eq!(
+                match_lsof(&entries, Some("127.0.0.1".parse().unwrap()), 54321),
+                Some((1234, "Google Chrome"))
+            );
+            assert_eq!(
+                match_lsof(&entries, Some("::1".parse().unwrap()), 61234),
+                Some((5678, "Safari"))
+            );
         }
     }
 }
@@ -1600,18 +1912,27 @@ mod tests {
     const EIP_V3: &str = "0100000300340000003400000000000000000000e8030000";
 
     fn hex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
     fn reads_file_capabilities() {
         assert!(caps_allow_tun(&hex(EIP_V3)));
         // Revision 2, effective, CAP_NET_ADMIN permitted.
-        assert!(caps_allow_tun(&hex("0100000200100000000000000000000000000000")));
+        assert!(caps_allow_tun(&hex(
+            "0100000200100000000000000000000000000000"
+        )));
         // Permitted but not raised on exec (`cap_net_admin+p`).
-        assert!(!caps_allow_tun(&hex("0000000200100000000000000000000000000000")));
+        assert!(!caps_allow_tun(&hex(
+            "0000000200100000000000000000000000000000"
+        )));
         // Raised, but only CAP_NET_RAW.
-        assert!(!caps_allow_tun(&hex("0100000200200000000000000000000000000000")));
+        assert!(!caps_allow_tun(&hex(
+            "0100000200200000000000000000000000000000"
+        )));
         assert!(!caps_allow_tun(&[]));
         assert!(!caps_allow_tun(&hex("01000002")));
     }
@@ -1621,7 +1942,12 @@ mod tests {
         let hint = grant_tun_privilege_hint(std::path::Path::new("/home/a b/it's/sing-box"));
         assert!(hint.starts_with("sudo "), "{hint}");
         assert!(hint.ends_with(r"'/home/a b/it'\''s/sing-box'"), "{hint}");
-        let hint = grant_tun_privilege_hint(std::path::Path::new("/home/me/.config/BoxPilot/core/sing-box"));
-        assert!(hint.ends_with(" /home/me/.config/BoxPilot/core/sing-box"), "{hint}");
+        let hint = grant_tun_privilege_hint(std::path::Path::new(
+            "/home/me/.config/BoxPilot/core/sing-box",
+        ));
+        assert!(
+            hint.ends_with(" /home/me/.config/BoxPilot/core/sing-box"),
+            "{hint}"
+        );
     }
 }

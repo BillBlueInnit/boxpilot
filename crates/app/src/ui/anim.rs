@@ -21,7 +21,9 @@ pub const GENTLE: SpringConfig = SpringConfig::new(180.0, 25.0, 1.1);
 pub fn enter(el: Div, id: impl Into<ElementId>, delay: f32) -> impl IntoElement {
     el.relative().with_spring(
         id,
-        SpringAnimation::new(GENTLE).to(1.0f32).from(-delay.max(0.0)),
+        SpringAnimation::new(GENTLE)
+            .to(1.0f32)
+            .from(-delay.max(0.0)),
         |el, p| {
             let shown = p.clamp(0.0, 1.0);
             el.opacity(shown).top(px((1.0 - shown) * 14.0))

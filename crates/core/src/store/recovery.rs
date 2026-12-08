@@ -42,7 +42,14 @@ impl Recovery {
                 Err(err) => format!("backup failed ({err:#}); original retained"),
             };
             // A serde type diagnostic can echo a credential from the document.
-            self.block(path, format!("invalid document at line {}, column {}; {backup}", e.line(), e.column()))
+            self.block(
+                path,
+                format!(
+                    "invalid document at line {}, column {}; {backup}",
+                    e.line(),
+                    e.column()
+                ),
+            )
         })
     }
 }

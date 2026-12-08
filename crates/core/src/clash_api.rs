@@ -120,7 +120,11 @@ impl Connection {
             if let Some(tag) = tail.strip_suffix(')') {
                 let is_uid = !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_digit());
                 let is_unix_user = !tag.is_empty()
-                    && tag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.'));
+                    && tag.bytes().all(|b| {
+                        b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || matches!(b, b'_' | b'-' | b'.')
+                    });
                 if (is_uid || is_unix_user) && !head.is_empty() {
                     return head;
                 }
@@ -213,7 +217,10 @@ impl ClashApi {
     /// Returns the delay in ms, or an error for timeouts / failures.
     pub async fn delay(&self, name: &str, url: &str, timeout_ms: u32) -> Result<u32> {
         let resp = self
-            .req(reqwest::Method::GET, &format!("/proxies/{}/delay", enc(name)))
+            .req(
+                reqwest::Method::GET,
+                &format!("/proxies/{}/delay", enc(name)),
+            )
             .query(&[("url", url), ("timeout", &timeout_ms.to_string())])
             .timeout(Duration::from_millis(timeout_ms as u64 + 3000))
             .send()
@@ -240,7 +247,10 @@ impl ClashApi {
             .await?;
         #[cfg(target_os = "macos")]
         if let Some(conns) = snap.connections.as_mut() {
-            if conns.iter().any(|c| c.process().is_empty() && !c.metadata.source_port.is_empty()) {
+            if conns
+                .iter()
+                .any(|c| c.process().is_empty() && !c.metadata.source_port.is_empty())
+            {
                 crate::sys::fill_macos_connection_processes(conns);
             }
         }
@@ -248,14 +258,19 @@ impl ClashApi {
     }
 
     pub async fn close_connection(&self, id: &str) -> Result<()> {
-        self.req(reqwest::Method::DELETE, &format!("/connections/{}", enc(id)))
-            .send()
-            .await?;
+        self.req(
+            reqwest::Method::DELETE,
+            &format!("/connections/{}", enc(id)),
+        )
+        .send()
+        .await?;
         Ok(())
     }
 
     pub async fn close_all_connections(&self) -> Result<()> {
-        self.req(reqwest::Method::DELETE, "/connections").send().await?;
+        self.req(reqwest::Method::DELETE, "/connections")
+            .send()
+            .await?;
         Ok(())
     }
 
@@ -273,20 +288,29 @@ impl ClashApi {
 
     /// Streams `/traffic` (one sample per second) until the stream ends or `on_sample` returns false.
     pub async fn stream_traffic(&self, mut on_sample: impl FnMut(Traffic) -> bool) -> Result<()> {
-        self.stream_lines("/traffic", |line| match serde_json::from_slice::<Traffic>(line) {
-            Ok(t) => on_sample(t),
-            Err(_) => true,
+        self.stream_lines("/traffic", |line| {
+            match serde_json::from_slice::<Traffic>(line) {
+                Ok(t) => on_sample(t),
+                Err(_) => true,
+            }
         })
         .await
     }
 
     /// Streams `/logs` at `level` (`debug`, `info`, `warning` or `error`) until the
     /// stream ends or `on_line` returns false. The embedded core has no stdout to read.
-    pub async fn stream_logs(&self, level: &str, mut on_line: impl FnMut(LogEntry) -> bool) -> Result<()> {
-        self.stream_lines(&format!("/logs?level={level}"), |line| match serde_json::from_slice::<LogEntry>(line) {
-            Ok(entry) => on_line(entry),
-            Err(_) => true,
-        })
+    pub async fn stream_logs(
+        &self,
+        level: &str,
+        mut on_line: impl FnMut(LogEntry) -> bool,
+    ) -> Result<()> {
+        self.stream_lines(
+            &format!("/logs?level={level}"),
+            |line| match serde_json::from_slice::<LogEntry>(line) {
+                Ok(entry) => on_line(entry),
+                Err(_) => true,
+            },
+        )
         .await
     }
 
@@ -312,7 +336,11 @@ impl ClashApi {
 }
 
 /// Borrows complete lines from the chunk and buffers only lines split across chunks.
-fn visit_lines(chunk: &[u8], partial: &mut Vec<u8>, on_line: &mut impl FnMut(&[u8]) -> bool) -> bool {
+fn visit_lines(
+    chunk: &[u8],
+    partial: &mut Vec<u8>,
+    on_line: &mut impl FnMut(&[u8]) -> bool,
+) -> bool {
     for part in chunk.split_inclusive(|&b| b == b'\n') {
         if !part.ends_with(b"\n") {
             partial.extend_from_slice(part);
@@ -395,9 +423,18 @@ mod tests {
 
     #[test]
     fn extracts_clean_process_name_across_platforms() {
-        assert_eq!(conn_with(r"C:\Program Files\Chrome\chrome.exe", "").process(), "chrome.exe");
-        assert_eq!(conn_with("/Applications/Safari.app/Contents/MacOS/Safari (billb)", "").process(), "Safari");
-        assert_eq!(conn_with("/Applications/Safari.app/Contents/MacOS/Safari (501)", "").process(), "Safari");
+        assert_eq!(
+            conn_with(r"C:\Program Files\Chrome\chrome.exe", "").process(),
+            "chrome.exe"
+        );
+        assert_eq!(
+            conn_with("/Applications/Safari.app/Contents/MacOS/Safari (billb)", "").process(),
+            "Safari"
+        );
+        assert_eq!(
+            conn_with("/Applications/Safari.app/Contents/MacOS/Safari (501)", "").process(),
+            "Safari"
+        );
         assert_eq!(
             conn_with("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome Helper (Renderer) (billb)", "").process(),
             "Google Chrome Helper (Renderer)"

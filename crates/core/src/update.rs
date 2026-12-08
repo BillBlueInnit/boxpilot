@@ -58,7 +58,9 @@ pub fn platform_suffix() -> Option<&'static str> {
 /// install to `apt`, `dnf` or `yay`.
 pub fn package_managed() -> bool {
     cfg!(target_os = "linux")
-        && std::env::current_exe().is_ok_and(|p| (p.starts_with("/usr") && !p.starts_with("/usr/local")) || p.starts_with("/opt"))
+        && std::env::current_exe().is_ok_and(|p| {
+            (p.starts_with("/usr") && !p.starts_with("/usr/local")) || p.starts_with("/opt")
+        })
 }
 
 fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
@@ -66,7 +68,11 @@ fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
     // "1.2.3-beta" compares as 1.2.3.
     let core = v.split(['-', '+']).next()?;
     let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
-    Some((it.next()??, it.next().flatten().unwrap_or(0), it.next().flatten().unwrap_or(0)))
+    Some((
+        it.next()??,
+        it.next().flatten().unwrap_or(0),
+        it.next().flatten().unwrap_or(0),
+    ))
 }
 
 pub fn is_newer(latest: &str, current: &str) -> bool {
@@ -80,25 +86,40 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 pub fn parse_release(body: &Value) -> Option<Release> {
     let tag = body.get("tag_name")?.as_str()?;
     let version = tag.trim_start_matches(['v', 'V']).to_string();
-    let suffix = if package_managed() { None } else { platform_suffix() };
-    let asset = body.get("assets").and_then(Value::as_array).and_then(|assets| {
-        assets.iter().find_map(|a| {
-            let name = a.get("name")?.as_str()?;
-            if !suffix.is_some_and(|s| name.ends_with(s)) {
-                return None;
-            }
-            Some(Asset {
-                name: name.to_string(),
-                url: a.get("browser_download_url")?.as_str()?.to_string(),
-                size: a.get("size").and_then(Value::as_u64).unwrap_or(0),
-                digest: a.get("digest").and_then(Value::as_str).map(str::to_owned),
+    let suffix = if package_managed() {
+        None
+    } else {
+        platform_suffix()
+    };
+    let asset = body
+        .get("assets")
+        .and_then(Value::as_array)
+        .and_then(|assets| {
+            assets.iter().find_map(|a| {
+                let name = a.get("name")?.as_str()?;
+                if !suffix.is_some_and(|s| name.ends_with(s)) {
+                    return None;
+                }
+                Some(Asset {
+                    name: name.to_string(),
+                    url: a.get("browser_download_url")?.as_str()?.to_string(),
+                    size: a.get("size").and_then(Value::as_u64).unwrap_or(0),
+                    digest: a.get("digest").and_then(Value::as_str).map(str::to_owned),
+                })
             })
-        })
-    });
+        });
     Some(Release {
         version,
-        page: body.get("html_url").and_then(Value::as_str).unwrap_or_default().to_string(),
-        notes: body.get("body").and_then(Value::as_str).unwrap_or_default().to_string(),
+        page: body
+            .get("html_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        notes: body
+            .get("body")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         asset,
     })
 }
@@ -106,7 +127,9 @@ pub fn parse_release(body: &Value) -> Option<Release> {
 /// The latest published release, or `None` when the repository has none yet.
 pub async fn latest(client: &reqwest::Client) -> Result<Option<Release>> {
     let resp = client
-        .get(format!("https://api.github.com/repos/{REPO}/releases/latest"))
+        .get(format!(
+            "https://api.github.com/repos/{REPO}/releases/latest"
+        ))
         .header("accept", "application/vnd.github+json")
         .send()
         .await?;
@@ -117,7 +140,11 @@ pub async fn latest(client: &reqwest::Client) -> Result<Option<Release>> {
     Ok(parse_release(&body))
 }
 
-const BINARY: &str = if cfg!(windows) { "boxpilot.exe" } else { "boxpilot" };
+const BINARY: &str = if cfg!(windows) {
+    "boxpilot.exe"
+} else {
+    "boxpilot"
+};
 
 /// Pulls the app binary out of a release archive.
 pub fn extract_binary(archive: &[u8], name: &str) -> Result<Vec<u8>> {
@@ -129,7 +156,10 @@ pub fn extract_binary(archive: &[u8], name: &str) -> Result<Vec<u8>> {
 pub(crate) fn install_archive(file: File, name: &str, _version: &str) -> Result<PathBuf> {
     let exe = current_exe()?;
     #[cfg(target_os = "macos")]
-    if let Some(bundle) = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")) {
+    if let Some(bundle) = exe
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+    {
         macos::install(&file, bundle, _version)?;
         return Ok(exe);
     }
@@ -140,7 +170,11 @@ pub(crate) fn install_archive(file: File, name: &str, _version: &str) -> Result<
 fn current_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("locate the running executable")?;
     // After an in-place update Windows may report the renamed original.
-    Ok(if exe.extension().is_some_and(|e| e == "old") { exe.with_extension(std::env::consts::EXE_EXTENSION) } else { exe })
+    Ok(if exe.extension().is_some_and(|e| e == "old") {
+        exe.with_extension(std::env::consts::EXE_EXTENSION)
+    } else {
+        exe
+    })
 }
 
 /// The executable a restart should launch (the updated one after an install).
@@ -156,7 +190,10 @@ pub fn install(binary: &[u8]) -> Result<PathBuf> {
     }
     let exe = current_exe()?;
     #[cfg(target_os = "macos")]
-    if exe.ancestors().any(|p| p.extension().is_some_and(|e| e == "app")) {
+    if exe
+        .ancestors()
+        .any(|p| p.extension().is_some_and(|e| e == "app"))
+    {
         bail!("a complete release archive is required to update an app bundle");
     }
     let stage = tempfile::tempdir_in(exe.parent().context("missing application directory")?)?;
@@ -166,7 +203,10 @@ pub fn install(binary: &[u8]) -> Result<PathBuf> {
 }
 
 fn install_staged(exe: PathBuf, new: PathBuf) -> Result<PathBuf> {
-    anyhow::ensure!(new.metadata()?.len() >= 1024, "downloaded binary is too small");
+    anyhow::ensure!(
+        new.metadata()?.len() >= 1024,
+        "downloaded binary is too small"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

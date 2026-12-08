@@ -5,20 +5,20 @@ use std::rc::Rc;
 use boxpilot_core::geo::{Country, Origin};
 use gpui_kit::assets::IconName as Lucide;
 
+use gpui_kit::AnimationExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
-use gpui_kit::AnimationExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, SpringAnimation, Window, div, px,
-    relative, rems,
+    Anchor, AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, SpringAnimation,
+    Window, div, px, relative, rems,
 };
 
 use super::anim;
-use crate::t;
 use super::layout::dp;
+use crate::t;
 
 /// Creates a button whose line-height is an exact `1.0 rem` so labels stay
 /// optically and geometrically centered inside `Size::Small` (`1.5 rem`) and
@@ -105,7 +105,9 @@ pub fn layer(cx: &App) -> Hsla {
         // The base tone over Mica: Mica is no lighter or darker than it, so
         // Transparency changes only how much wallpaper colour shows through.
         // (A lighter layer made higher Transparency look darker, more solid.)
-        cx.theme().background.opacity(super::layout::surface_alpha())
+        cx.theme()
+            .background
+            .opacity(super::layout::surface_alpha())
     } else {
         gpui_kit::rgb(if dark { 0x272727 } else { 0xF9F9F9 }).into()
     }
@@ -127,7 +129,12 @@ pub fn page(title: &str, subtitle: Option<String>, actions: Vec<AnyElement>, cx:
                     .flex_1()
                     .min_w(dp(220.))
                     .gap_0p5()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title.to_string()),
+                    )
                     .when_some(subtitle, |d, s| {
                         d.child(div().text_sm().text_color(t.muted_foreground).child(s))
                     }),
@@ -153,7 +160,12 @@ pub fn section_title(title: &str, cx: &App) -> Div {
 
 /// A settings row: title + description on the left, control on the right.
 /// The text column shrinks and wraps; the control keeps its size.
-pub fn setting_row(title: &str, description: Option<&str>, control: impl IntoElement, cx: &App) -> Div {
+pub fn setting_row(
+    title: &str,
+    description: Option<&str>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
     let t = cx.theme();
     // When the control and a readable text column don't fit side by side
     // (long translations, wide controls), the control wraps onto its own line.
@@ -172,7 +184,12 @@ pub fn setting_row(title: &str, description: Option<&str>, control: impl IntoEle
                 .gap_0p5()
                 .child(div().text_sm().child(title.to_string()))
                 .when_some(description, |d, s| {
-                    d.child(div().text_xs().text_color(t.muted_foreground).child(s.to_string()))
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(t.muted_foreground)
+                            .child(s.to_string()),
+                    )
                 }),
         )
         .child(div().flex_shrink_0().ml_auto().child(control))
@@ -313,7 +330,10 @@ fn choice_anchored<T: Copy + PartialEq + 'static>(
                 dropdown_item(
                     SharedString::from(format!("{item_prefix}-opt-{idx}")),
                     Some(check_slot(value == current, cx)),
-                    div().whitespace_nowrap().child(opt_label.clone()).into_any_element(),
+                    div()
+                        .whitespace_nowrap()
+                        .child(opt_label.clone())
+                        .into_any_element(),
                     popover.clone(),
                     move |window, cx| on_select(value, window, cx),
                     cx,
@@ -326,7 +346,15 @@ fn choice_anchored<T: Copy + PartialEq + 'static>(
 /// Approximate rendered width of `s` at `text_sm`, for equal-width segments.
 pub fn text_width(s: &str) -> f32 {
     s.chars()
-        .map(|c| if c.is_ascii() { 7.4 } else if (c as u32) < 0x2E80 { 8.2 } else { 14.0 })
+        .map(|c| {
+            if c.is_ascii() {
+                7.4
+            } else if (c as u32) < 0x2E80 {
+                8.2
+            } else {
+                14.0
+            }
+        })
         .sum()
 }
 
@@ -340,7 +368,10 @@ pub fn segmented<T: Copy + PartialEq + 'static, F: Fn(T, &mut Window, &mut App) 
 ) -> impl IntoElement + use<T, F> {
     let t = cx.theme();
     let on_select = Rc::new(on_select);
-    let widest = options.iter().map(|(l, _)| text_width(l)).fold(0.0f32, f32::max);
+    let widest = options
+        .iter()
+        .map(|(l, _)| text_width(l))
+        .fold(0.0f32, f32::max);
     let seg_w = (widest + 26.0).clamp(56.0, 170.0);
     let pad = 3.0;
     let idx = options.iter().position(|(_, v)| *v == current).unwrap_or(0);
@@ -388,9 +419,13 @@ pub fn segmented<T: Copy + PartialEq + 'static, F: Fn(T, &mut Window, &mut App) 
                         .text_sm()
                         .line_height(relative(1.35))
                         .cursor_pointer()
-                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM).text_color(t.primary_foreground))
+                        .when(selected, |d| {
+                            d.font_weight(FontWeight::MEDIUM)
+                                .text_color(t.primary_foreground)
+                        })
                         .when(!selected, |d| {
-                            d.text_color(t.muted_foreground).hover(|d| d.text_color(t.foreground))
+                            d.text_color(t.muted_foreground)
+                                .hover(|d| d.text_color(t.foreground))
                         })
                         .on_click(move |_, window, cx| on_select(value, window, cx))
                         .child(div().min_w_0().truncate().child(*label))
@@ -407,17 +442,11 @@ pub fn progress_bar(id: impl Into<ElementId>, pct: f32, color: Hsla, cx: &App) -
         .rounded_full()
         .bg(t.muted)
         .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .rounded_full()
-                .bg(color)
-                .with_spring(
-                    id,
-                    SpringAnimation::new(anim::GENTLE).to(pct / 100.0).from(0.0),
-                    |d, v| d.w(relative(v.clamp(0.0, 1.0))),
-                ),
-        )
+        .child(div().h_full().rounded_full().bg(color).with_spring(
+            id,
+            SpringAnimation::new(anim::GENTLE).to(pct / 100.0).from(0.0),
+            |d, v| d.w(relative(v.clamp(0.0, 1.0))),
+        ))
 }
 
 pub fn dot(color: Hsla) -> Div {
@@ -451,7 +480,13 @@ pub fn delay_color(delay: Option<u32>, cx: &App) -> Hsla {
     }
 }
 
-pub fn empty_state(icon: impl Into<Icon>, title: &str, hint: &str, action: Option<AnyElement>, cx: &App) -> Div {
+pub fn empty_state(
+    icon: impl Into<Icon>,
+    title: &str,
+    hint: &str,
+    action: Option<AnyElement>,
+    cx: &App,
+) -> Div {
     let t = cx.theme();
     v_flex()
         .w_full()
@@ -468,7 +503,12 @@ pub fn empty_state(icon: impl Into<Icon>, title: &str, hint: &str, action: Optio
                 .text_color(t.muted_foreground)
                 .child(icon.into().size(dp(22.))),
         )
-        .child(div().font_weight(FontWeight::MEDIUM).text_center().child(title.to_string()))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_center()
+                .child(title.to_string()),
+        )
         .when(!hint.is_empty(), |d| {
             d.child(
                 div()
@@ -511,7 +551,11 @@ pub fn fmt_span(secs: i64) -> String {
         t!("time.m", s / 60)
     } else if s < 86400 {
         let (h, m) = (s / 3600, s % 3600 / 60);
-        if m == 0 { t!("time.h", h) } else { t!("time.hm", h, m) }
+        if m == 0 {
+            t!("time.h", h)
+        } else {
+            t!("time.hm", h, m)
+        }
     } else {
         t!("time.d", s / 86400)
     }
@@ -519,17 +563,29 @@ pub fn fmt_span(secs: i64) -> String {
 
 pub fn fmt_ago(ts: i64) -> String {
     let d = boxpilot_core::model::now_unix() - ts;
-    if d < 45 { t!("time.just_now").to_string() } else { t!("time.ago", fmt_span(d)) }
+    if d < 45 {
+        t!("time.just_now").to_string()
+    } else {
+        t!("time.ago", fmt_span(d))
+    }
 }
 
 pub fn fmt_date(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0)
-        .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
 pub fn fmt_interval(min: u32) -> String {
-    if min == 0 { t!("time.manual").to_string() } else { fmt_span(min as i64 * 60) }
+    if min == 0 {
+        t!("time.manual").to_string()
+    } else {
+        fmt_span(min as i64 * 60)
+    }
 }
 
 pub fn mode_label(mode: boxpilot_core::model::ProxyMode) -> &'static str {
@@ -566,13 +622,23 @@ fn strip_flags(name: &str) -> String {
     }
     let cleaned: String = name.chars().filter(|c| !is_flag(*c)).collect();
     let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    if cleaned.is_empty() { name.to_string() } else { cleaned }
+    if cleaned.is_empty() {
+        name.to_string()
+    } else {
+        cleaned
+    }
 }
 
 fn mix(a: Hsla, b: Hsla, p: f32) -> Hsla {
     let (a, b) = (a.to_rgb(), b.to_rgb());
     let l = |x: f32, y: f32| x + (y - x) * p;
-    gpui_kit::Rgba { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), a: l(a.a, b.a) }.into()
+    gpui_kit::Rgba {
+        r: l(a.r, b.r),
+        g: l(a.g, b.g),
+        b: l(a.b, b.b),
+        a: l(a.a, b.a),
+    }
+    .into()
 }
 
 /// A soft-filled pill switch with a spring-eased circular knob. Focus,
@@ -587,7 +653,12 @@ pub struct Toggle {
 
 impl Toggle {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), checked: false, tooltip: None, on_change: None }
+        Self {
+            id: id.into(),
+            checked: false,
+            tooltip: None,
+            on_change: None,
+        }
     }
 
     pub fn checked(mut self, checked: bool) -> Self {
@@ -612,13 +683,21 @@ impl RenderOnce for Toggle {
         let dark = t.is_dark();
         let (accent, on_accent, ring) = (t.primary, t.primary_foreground, t.ring);
         let checked = self.checked;
-        let (white, black, clear) = (gpui_kit::white(), gpui_kit::black(), gpui_kit::transparent_black());
+        let (white, black, clear) = (
+            gpui_kit::white(),
+            gpui_kit::black(),
+            gpui_kit::transparent_black(),
+        );
         // Track and knob dimensions in dp: 2 dp uniform inset on all four sides
         // (exact integer pixels at 100%, 150%, 200% DPI).
         let (w, h, size) = (38.0_f32, 22.0_f32, 18.0_f32);
         let pad = (h - size) / 2.0;
         let travel = w - size - pad * 2.0;
-        let off_fill = if dark { white.opacity(0.18) } else { black.opacity(0.16) };
+        let off_fill = if dark {
+            white.opacity(0.18)
+        } else {
+            black.opacity(0.16)
+        };
         let off_knob = if dark { white.opacity(0.94) } else { white };
         // Keep the circular knob crisp white across all coloured accents in both
         // light and dark mode; only switch to dark on near-white tracks (e.g.
@@ -626,20 +705,30 @@ impl RenderOnce for Toggle {
         let rgb = accent.to_rgb();
         let accent_luma = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
         let on_knob = if accent_luma > 0.78 { on_accent } else { white };
-        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let focus = window
+            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
         let focused = focus.is_focused(window);
-        let child_id = |name: &'static str| ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), name.into());
+        let child_id = |name: &'static str| {
+            ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), name.into())
+        };
         let on_change = self.on_change.clone();
         let tooltip = self.tooltip.clone();
 
-        let knob = div().flex_none().size(dp(size)).rounded_full().shadow_xs().with_spring(
-            child_id("knob"),
-            SpringAnimation::new(anim::SNAPPY).to(checked),
-            move |d, p| {
-                let p = p.0.clamp(0.0, 1.0);
-                d.ml(dp(pad + travel * p)).bg(mix(off_knob, on_knob, p))
-            },
-        );
+        let knob = div()
+            .flex_none()
+            .size(dp(size))
+            .rounded_full()
+            .shadow_xs()
+            .with_spring(
+                child_id("knob"),
+                SpringAnimation::new(anim::SNAPPY).to(checked),
+                move |d, p| {
+                    let p = p.0.clamp(0.0, 1.0);
+                    d.ml(dp(pad + travel * p)).bg(mix(off_knob, on_knob, p))
+                },
+            );
         // Flex vertical centering inside a borderless pill guarantees the knob
         // stays dead-center at every DPI; focus renders as an outer ring.
         let track = h_flex()
@@ -668,11 +757,15 @@ impl RenderOnce for Toggle {
             .checked(checked)
             .track_focus(&focus)
             .when_some(tooltip.clone(), |s, label| s.accessibility_label(label))
-            .when_some(on_change, |s, f| s.on_change(move |next, _, window, cx| f(&next, window, cx)))
+            .when_some(on_change, |s, f| {
+                s.on_change(move |next, _, window, cx| f(&next, window, cx))
+            })
             .cursor_pointer()
             .child(framed)
             .when_some(tooltip, |s, text| {
-                s.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx))
+                s.tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+                })
             })
     }
 }
@@ -702,7 +795,9 @@ pub fn surface(cx: &App) -> Hsla {
     } else if super::layout::translucent() {
         if dark {
             // Smooth luminous white lift across Dark Mica / Mica Alt tiers.
-            white.opacity(super::layout::pick_tier([0.055, 0.068, 0.052, 0.038, 0.026]))
+            white.opacity(super::layout::pick_tier([
+                0.055, 0.068, 0.052, 0.038, 0.026,
+            ]))
         } else {
             // Balanced pure-white progression so Light Mica cards stay airy and crisp.
             white.opacity(super::layout::pick_tier([0.95, 0.72, 0.52, 0.36, 0.22]))
@@ -757,7 +852,11 @@ impl Selection {
 
     /// Selected ids in display order.
     pub fn ordered(&self, order: &[String]) -> Vec<String> {
-        order.iter().filter(|id| self.ids.contains(*id)).cloned().collect()
+        order
+            .iter()
+            .filter(|id| self.ids.contains(*id))
+            .cloned()
+            .collect()
     }
 }
 
@@ -776,7 +875,13 @@ pub struct BulkOps {
 pub fn bulk_actions(count: usize, all: bool, ops: BulkOps, cx: &App) -> Vec<AnyElement> {
     use gpui_kit::component::Disableable as _;
     let muted = cx.theme().muted_foreground;
-    let BulkOps { select_all, enable, update, delete, done } = ops;
+    let BulkOps {
+        select_all,
+        enable,
+        update,
+        delete,
+        done,
+    } = ops;
     let disable = enable.clone();
     vec![
         h_flex()
@@ -789,7 +894,11 @@ pub fn bulk_actions(count: usize, all: bool, ops: BulkOps, cx: &App) -> Vec<AnyE
         btn("bulk-all")
             .small()
             .ghost()
-            .label(if all { t!("btn.select_none") } else { t!("btn.select_all") })
+            .label(if all {
+                t!("btn.select_none")
+            } else {
+                t!("btn.select_all")
+            })
             .on_click(move |_, window, cx| select_all(!all, window, cx))
             .into_any_element(),
         btn("bulk-enable")
@@ -866,7 +975,9 @@ pub fn metric_chip(
         .text_color(color)
         .cursor_pointer()
         .hover(|d| d.bg(t.muted))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+        })
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             on_test(window, cx);
@@ -876,7 +987,13 @@ pub fn metric_chip(
                 .gap_1()
                 .items_center()
                 .line_height(relative(1.3))
-                .child(div().flex().items_center().text_color(t.muted_foreground).child(extra_icon(icon).xsmall()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .text_color(t.muted_foreground)
+                        .child(extra_icon(icon).xsmall()),
+                )
                 .child(text),
         )
 }
@@ -905,6 +1022,8 @@ pub fn country_badge(c: &Country, id: SharedString, cx: &App) -> impl IntoElemen
         .font_family(t.mono_font_family.clone())
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.muted_foreground)
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
         .child(c.code.clone())
 }

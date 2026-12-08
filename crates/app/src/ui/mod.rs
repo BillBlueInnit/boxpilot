@@ -1,10 +1,10 @@
 mod accent;
 pub mod anim;
-pub mod layout;
 pub mod assets;
 mod chrome;
 mod connections;
 mod dashboard;
+pub mod layout;
 mod local_nodes;
 mod logs;
 mod proxies;
@@ -24,18 +24,19 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Theme, ThemeMode, TitleBar, WindowExt as _, h_flex, v_flex, window_border,
+    ActiveTheme as _, Icon, IconName, Theme, ThemeMode, TitleBar, WindowExt as _, h_flex, v_flex,
+    window_border,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, App, Context, Entity, FontWeight, ScrollHandle, SpringAnimation, Subscription, Window,
-    WindowBackgroundAppearance, WindowOptions, div,
+    Animation, App, Context, Entity, FontWeight, ScrollHandle, SpringAnimation, Subscription,
+    Window, WindowBackgroundAppearance, WindowOptions, div,
 };
 
 use crate::state::{AppState, Page, status_text};
 use crate::t;
-use widgets::*;
 use layout::dp;
+use widgets::*;
 
 pub fn init(cx: &mut App) {
     layout::register_bundled_fonts(cx);
@@ -89,7 +90,9 @@ fn backdrop(settings: &Settings) -> WindowBackgroundAppearance {
     if crate::platform::translucency() == crate::platform::Translucency::Blur {
         // ext-background-effect is asked for by BoxPilot itself, inside the
         // frame (see `set_background_blur`); GPUI would blur the shadow margin too.
-        return if crate::platform::compositor_blur() == Some(crate::platform::CompositorBlur::Effect) {
+        return if crate::platform::compositor_blur()
+            == Some(crate::platform::CompositorBlur::Effect)
+        {
             WindowBackgroundAppearance::Transparent
         } else {
             WindowBackgroundAppearance::Blurred
@@ -109,9 +112,14 @@ fn backdrop(settings: &Settings) -> WindowBackgroundAppearance {
 /// Applies the backdrop material, the frame it needs and surface opacity.
 fn apply_backdrop(settings: &Settings, dark: bool, window: &mut Window) {
     let active = mica_active(settings);
-    let win_materials = crate::platform::translucency() == crate::platform::Translucency::WindowsMaterials;
+    let win_materials =
+        crate::platform::translucency() == crate::platform::Translucency::WindowsMaterials;
     let want_frosted = active && win_materials && settings.backdrop == Backdrop::Frosted;
-    let target = if active { backdrop(settings) } else { WindowBackgroundAppearance::Opaque };
+    let target = if active {
+        backdrop(settings)
+    } else {
+        WindowBackgroundAppearance::Opaque
+    };
     if win_materials {
         // Going through Opaque first clears an accent blur left by an earlier
         // material or build; it would sit over the DWM backdrop and hide it.
@@ -211,7 +219,9 @@ pub fn open_main_window(cx: &mut App, show: bool) {
                 let any: gpui_kit::AnyWindowHandle = handle.into();
                 cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
                     for delay_ms in [60u64, 200] {
-                        cx.background_executor().timer(std::time::Duration::from_millis(delay_ms)).await;
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(delay_ms))
+                            .await;
                         let _ = any.update(cx, |_, window, _| {
                             crate::platform::refresh_backdrop_active(window);
                             window.refresh();
@@ -229,7 +239,8 @@ pub fn show_main_window(cx: &mut App) {
     let state = AppState::global(cx);
     let handle = state.read(cx).window;
     let shown = handle.is_some_and(|h| {
-        h.update(cx, |_, window, cx| crate::platform::show_window(window, cx)).is_ok()
+        h.update(cx, |_, window, cx| crate::platform::show_window(window, cx))
+            .is_ok()
     });
     if !shown {
         // The window was closed (lightweight mode, Linux close-to-tray); open a fresh one.
@@ -267,7 +278,9 @@ fn enter_lightweight(cx: &mut App) {
     AppState::global(cx).update(cx, |s, _| s.window = None);
     // Give the window time to be torn down before handing memory back.
     cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
-        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(2))
+            .await;
         let closed = cx.update(|cx| AppState::global(cx).read(cx).window.is_none());
         if closed {
             crate::platform::trim_memory();
@@ -280,7 +293,10 @@ fn enter_lightweight(cx: &mut App) {
 fn app_icon() -> std::sync::Arc<gpui_kit::Image> {
     static ICON: std::sync::OnceLock<std::sync::Arc<gpui_kit::Image>> = std::sync::OnceLock::new();
     ICON.get_or_init(|| {
-        std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Svg, crate::icon_art::SVG.as_bytes().to_vec()))
+        std::sync::Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Svg,
+            crate::icon_art::SVG.as_bytes().to_vec(),
+        ))
     })
     .clone()
 }
@@ -313,7 +329,9 @@ pub fn reset_app(scope: boxpilot_core::ResetScope, cx: &mut App) {
 
 /// Saves the window's size and position for the next start.
 fn remember_window(cx: &mut App) {
-    let Some(handle) = AppState::global(cx).read(cx).window else { return };
+    let Some(handle) = AppState::global(cx).read(cx).window else {
+        return;
+    };
     if let Ok(saved) = handle.update(cx, |_, window, _| layout::saved_window(window)) {
         AppState::engine(cx).update_settings(move |s| s.window = Some(saved));
     }
@@ -329,7 +347,9 @@ pub fn quit(cx: &mut App) {
 /// Asks to restart elevated; `apply` is saved first so it takes effect after the restart.
 fn confirm_elevation(body: &'static str, apply: fn(&mut Settings), cx: &mut App) {
     show_main_window(cx);
-    let Some(handle) = AppState::global(cx).read(cx).window else { return };
+    let Some(handle) = AppState::global(cx).read(cx).window else {
+        return;
+    };
     let _ = handle.update(cx, |_, window, cx| {
         window.open_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
@@ -400,7 +420,9 @@ fn grant_core_privilege(apply: Option<fn(&mut Settings)>, cx: &mut App) {
         cx.update(|cx| match result {
             Ok(()) => after_grant(apply, &engine),
             #[cfg(all(unix, not(target_os = "macos")))]
-            Err(e) if e.to_string() == boxpilot_core::sys::NEEDS_PASSWORD => sudo_prompt::open(apply, cx),
+            Err(e) if e.to_string() == boxpilot_core::sys::NEEDS_PASSWORD => {
+                sudo_prompt::open(apply, cx)
+            }
             Err(e) => {
                 if let Some(handle) = window {
                     let _ = handle.update(cx, |_, window, cx| {
@@ -432,9 +454,12 @@ fn restart_elevated(apply: fn(&mut Settings), cx: &mut App) {
     engine.update_settings(apply);
     engine.shutdown_blocking();
     // The UAC prompt is waited for on a shell thread (see `shell_thread`).
-    let elevated = crate::platform::shell_thread(|| boxpilot_core::sys::relaunch_elevated("--restarted"));
+    let elevated =
+        crate::platform::shell_thread(|| boxpilot_core::sys::relaunch_elevated("--restarted"));
     cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
-        let result = elevated.await.unwrap_or_else(|_| Err(anyhow::anyhow!("elevation was cancelled")));
+        let result = elevated
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("elevation was cancelled")));
         cx.update(|cx| match result {
             Ok(()) => cx.quit(),
             Err(e) => {
@@ -496,7 +521,11 @@ impl MainView {
                 if layout::apply_scale(&settings, cx) {
                     window.refresh();
                 }
-                let look = (mica_active(&settings), settings.backdrop, settings.transparency);
+                let look = (
+                    mica_active(&settings),
+                    settings.backdrop,
+                    settings.transparency,
+                );
                 if look != this.last_look {
                     this.last_look = look;
                     apply_backdrop(&settings, cx.theme().is_dark(), window);
@@ -538,7 +567,11 @@ impl MainView {
             state,
             last_theme: settings.theme,
             last_accent: settings.accent,
-            last_look: (mica_active(&settings), settings.backdrop, settings.transparency),
+            last_look: (
+                mica_active(&settings),
+                settings.backdrop,
+                settings.transparency,
+            ),
             _subscriptions: subs,
         }
     }
@@ -555,7 +588,15 @@ impl MainView {
         }
     }
 
-    fn render_sidebar(&self, page: Page, mica: bool, glass: bool, m: layout::Metrics, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(
+        &self,
+        page: Page,
+        mica: bool,
+        glass: bool,
+        m: layout::Metrics,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let compact = m.compact_nav;
         // Linux desktops may put the window buttons on the left (button-layout).
         let left_controls = chrome::window_controls(chrome::Side::Left, window, cx);
@@ -588,7 +629,8 @@ impl MainView {
                     })
             })
             .count();
-        let rule_count = engine.rule_providers().iter().filter(|p| p.enabled).count() + custom_count;
+        let rule_count =
+            engine.rule_providers().iter().filter(|p| p.enabled).count() + custom_count;
 
         // The selection indicator and its left accent bar travel together as
         // one unit on a single spring so they stay aligned at every frame.
@@ -623,7 +665,11 @@ impl MainView {
             .rounded(t.radius)
             .bg(accent)
             .child(div().w(dp(3.)).h(dp(16.)).rounded_full().bg(t.primary))
-            .with_spring("nav-indicator", SpringAnimation::new(anim::SNAPPY).to(dp(top)), |d, v| d.top(v));
+            .with_spring(
+                "nav-indicator",
+                SpringAnimation::new(anim::SNAPPY).to(dp(top)),
+                |d, v| d.top(v),
+            );
 
         let items = Page::ALL.map(|p| {
             let active = p == page;
@@ -641,21 +687,34 @@ impl MainView {
                 .gap_2p5()
                 .items_center()
                 .when(compact, |d| {
-                    d.justify_center()
-                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(title).build(window, cx))
+                    d.justify_center().tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(title).build(window, cx)
+                    })
                 })
                 .rounded(t.radius)
                 .cursor_pointer()
                 .text_sm()
-                .when(active, |d| d.text_color(t.sidebar_accent_foreground).font_weight(FontWeight::MEDIUM))
+                .when(active, |d| {
+                    d.text_color(t.sidebar_accent_foreground)
+                        .font_weight(FontWeight::MEDIUM)
+                })
                 .when(!active, |d| {
-                    d.text_color(t.muted_foreground)
-                        .hover(|d| d.text_color(t.sidebar_foreground).bg(t.sidebar_accent.opacity(0.4)))
+                    d.text_color(t.muted_foreground).hover(|d| {
+                        d.text_color(t.sidebar_foreground)
+                            .bg(t.sidebar_accent.opacity(0.4))
+                    })
                 })
                 .on_click(move |_, _, cx| state.update(cx, |s, cx| s.set_page(p, cx)))
                 .child(Self::page_icon(p).size(dp(16.)))
                 .when(!compact, |d| {
-                    d.child(div().flex_1().min_w_0().line_height(gpui_kit::relative(1.4)).truncate().child(title))
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .line_height(gpui_kit::relative(1.4))
+                            .truncate()
+                            .child(title),
+                    )
                 })
                 .when_some(badge.filter(|_| !compact), |d, n| {
                     d.child(
@@ -712,12 +771,24 @@ impl MainView {
                             .items_center()
                             // The app icon itself, as on the taskbar and the .exe.
                             .child(gpui_kit::img(app_icon()).size(dp(30.)).flex_none())
-                            .when(!compact, |d| d.child(
-                                v_flex()
-                                    .min_w_0()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child("BoxPilot"))
-                                    .child(div().text_xs().text_color(t.muted_foreground).truncate().child(version)),
-                            )),
+                            .when(!compact, |d| {
+                                d.child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("BoxPilot"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.muted_foreground)
+                                                .truncate()
+                                                .child(version),
+                                        ),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -768,7 +839,8 @@ impl Render for MainView {
         let page = self.state.read(cx).page;
         if page != self.last_page {
             self.last_page = page;
-            self.scroll[page.index()].set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
+            self.scroll[page.index()]
+                .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
             if page == Page::Connections {
                 self.connections.update(cx, |c, _| c.scroll_to_top());
             }
@@ -851,7 +923,14 @@ impl Render for MainView {
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&handle)
-                        .child(div().w_full().px(dp(m.inset)).pb_5().pt(dp(top_pad)).child(content)),
+                        .child(
+                            div()
+                                .w_full()
+                                .px(dp(m.inset))
+                                .pb_5()
+                                .pt(dp(top_pad))
+                                .child(content),
+                        ),
                 ),
             )
             .size_full()
@@ -861,42 +940,36 @@ impl Render for MainView {
         let caption = chrome::caption_bar(window, cx);
         let lang = self.state.read(cx).language;
         let fallbacks = layout::font_fallbacks(lang, cx);
-        let content =
-            h_flex()
-                .relative()
-                .size_full()
-                .when_some(fallbacks, |mut d, fb| {
-                    d.text_style().font_fallbacks = Some(fb);
-                    d
-                })
-                .text_color(fg)
-                .when(!mica, |d| d.bg(sidebar_bg))
-                .when_some(window_veil, |d, fill| d.bg(fill))
-                .child(self.render_sidebar(page, mica, glass, m, window, cx))
-                .child(
+        let content = h_flex()
+            .relative()
+            .size_full()
+            .when_some(fallbacks, |mut d, fb| {
+                d.text_style().font_fallbacks = Some(fb);
+                d
+            })
+            .text_color(fg)
+            .when(!mica, |d| d.bg(sidebar_bg))
+            .when_some(window_veil, |d, fill| d.bg(fill))
+            .child(self.render_sidebar(page, mica, glass, m, window, cx))
+            .child(
+                v_flex().flex_1().min_w_0().h_full().child(caption).child(
                     v_flex()
                         .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(caption)
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_h_0()
-                                // An opaque window puts the content on a raised sheet, as
-                                // in Windows 11 apps; all translucent materials flow
-                                // seamlessly across sidebar and content.
-                                .when(!mica, |d| {
-                                    d.bg(layer_fill)
-                                        .border_l_1()
-                                        .border_t_1()
-                                        .border_color(sheet_edge)
-                                        .rounded_tl(sheet_radius)
-                                })
-                                .child(body),
-                        ),
-                )
-                .child(gpui_kit::deferred(self.toasts.clone()).with_priority(100));
+                        .min_h_0()
+                        // An opaque window puts the content on a raised sheet, as
+                        // in Windows 11 apps; all translucent materials flow
+                        // seamlessly across sidebar and content.
+                        .when(!mica, |d| {
+                            d.bg(layer_fill)
+                                .border_l_1()
+                                .border_t_1()
+                                .border_color(sheet_edge)
+                                .rounded_tl(sheet_radius)
+                        })
+                        .child(body),
+                ),
+            )
+            .child(gpui_kit::deferred(self.toasts.clone()).with_priority(100));
         // Linux: gpui-kit's Root already frames the window (border, shadow
         // margin, resize edges). A second frame here would fight it over the
         // client inset, each frame, and the window would redraw without end.

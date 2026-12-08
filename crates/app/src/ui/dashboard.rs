@@ -1,21 +1,23 @@
 use boxpilot_core::engine::TUN_NEEDS_ADMIN;
 use boxpilot_core::model::ProxyMode;
 use boxpilot_core::{CoreDownloadState, CoreStatus};
+use gpui_kit::AnimationExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
-use gpui_kit::AnimationExt as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, ElementId, Entity, FontWeight, Hsla, SharedString, SpringAnimation, Subscription, Window, div,
-    relative,
+    App, Context, ElementId, Entity, FontWeight, Hsla, SharedString, SpringAnimation, Subscription,
+    Window, div, relative,
 };
 
 use super::anim;
+use super::layout::dp;
 use super::widgets::*;
 use crate::state::{AppState, Page};
 use crate::t;
-use super::layout::dp;
 
 pub struct DashboardPage {
     state: Entity<AppState>,
@@ -35,7 +37,11 @@ impl DashboardPage {
         let mut label = outbound_label(&proxy.now);
         if let Some(inner) = groups.iter().find(|g| g.name == proxy.now) {
             if !inner.now.is_empty() {
-                label = format!("{} → {}", outbound_label(&inner.name), outbound_label(&inner.now));
+                label = format!(
+                    "{} → {}",
+                    outbound_label(&inner.name),
+                    outbound_label(&inner.now)
+                );
             }
         }
         Some(label)
@@ -87,7 +93,11 @@ impl DashboardPage {
                 .primary()
                 .large()
                 .icon(extra_icon(Lucide::Download))
-                .label(if downloading { t!("btn.downloading") } else { t!("btn.download_core") })
+                .label(if downloading {
+                    t!("btn.downloading")
+                } else {
+                    t!("btn.download_core")
+                })
                 .loading(downloading)
                 .on_click(move |_, _, _| engine.install_core())
                 .into_any_element()
@@ -98,7 +108,9 @@ impl DashboardPage {
                 .large()
                 .icon(IconName::Plus)
                 .label(t!("btn.add_subscription"))
-                .on_click(move |_, _, cx| state.update(cx, |s, cx| s.set_page(Page::Subscriptions, cx)))
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |s, cx| s.set_page(Page::Subscriptions, cx))
+                })
                 .into_any_element()
         } else {
             let running = status.is_running();
@@ -107,7 +119,11 @@ impl DashboardPage {
             let mut b = btn("hero-toggle")
                 .large()
                 .icon(extra_icon(Lucide::Power))
-                .label(if running { t!("btn.disconnect") } else { t!("btn.connect") })
+                .label(if running {
+                    t!("btn.disconnect")
+                } else {
+                    t!("btn.connect")
+                })
                 .loading(status.is_busy())
                 .disabled(status.is_busy())
                 .on_click(move |_, _, _| {
@@ -151,12 +167,18 @@ impl DashboardPage {
                 SpringAnimation::new(anim::SMOOTH).to(1.0f32).from(0.0),
                 move |d, p| {
                     let p = p.clamp(0.0, 1.0);
-                    d.bg(color.opacity(0.15 * p)).text_color(color.opacity(0.4 + 0.6 * p))
+                    d.bg(color.opacity(0.15 * p))
+                        .text_color(color.opacity(0.4 + 0.6 * p))
                 },
             )
             .child(extra_icon(Lucide::ShieldCheck).size(dp(26.)));
         // Re-mount the ring when the status colour changes so the spring replays.
-        let ring = div().id(ElementId::from(SharedString::from(format!("ring-{:?}", status_key(&status))))).child(ring);
+        let ring = div()
+            .id(ElementId::from(SharedString::from(format!(
+                "ring-{:?}",
+                status_key(&status)
+            ))))
+            .child(ring);
 
         let mut c = card(cx).child(
             h_flex()
@@ -169,8 +191,19 @@ impl DashboardPage {
                         .flex_1()
                         .min_w(dp(200.))
                         .gap_1()
-                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(div().text_sm().text_color(t.muted_foreground).truncate().child(detail)),
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(t.muted_foreground)
+                                .truncate()
+                                .child(detail),
+                        ),
                 )
                 .child(div().flex_none().child(action)),
         );
@@ -185,14 +218,30 @@ impl DashboardPage {
                     .border_1()
                     .border_color(t.danger.opacity(0.3))
                     .items_start()
-                    .child(div().flex_none().text_color(t.danger).child(IconName::CircleX))
-                    .child(div().flex_1().min_w_0().text_sm().text_color(t.foreground).child(core_error_text(msg)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(t.danger)
+                            .child(IconName::CircleX),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(t.foreground)
+                            .child(core_error_text(msg)),
+                    )
                     .when(needs_admin, |d| {
                         d.child(
                             btn("admin")
                                 .small()
                                 .primary()
-                                .label(if cfg!(windows) { t!("btn.restart_admin_short") } else { t!("btn.grant_tun") })
+                                .label(if cfg!(windows) {
+                                    t!("btn.restart_admin_short")
+                                } else {
+                                    t!("btn.grant_tun")
+                                })
                                 .on_click(|_, _, cx| super::toggle_tun(true, cx)),
                         )
                     }),
@@ -225,7 +274,12 @@ impl DashboardPage {
                     .items_center()
                     .text_sm()
                     .text_color(t.muted_foreground)
-                    .child(div().flex_none().text_color(color).child(icon.into().size(dp(15.))))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(color)
+                            .child(icon.into().size(dp(15.))),
+                    )
                     .child(div().min_w_0().truncate().child(label.to_string())),
             )
             .child(
@@ -233,17 +287,31 @@ impl DashboardPage {
                     .text_2xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
-                    .with_spring(id, SpringAnimation::new(anim::SMOOTH).to(value), move |d, v| {
-                        d.child(format(v.max(0.0)))
-                    }),
+                    .with_spring(
+                        id,
+                        SpringAnimation::new(anim::SMOOTH).to(value),
+                        move |d, v| d.child(format(v.max(0.0))),
+                    ),
             )
-            .child(div().text_xs().text_color(t.muted_foreground).truncate().child(sub))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.muted_foreground)
+                    .truncate()
+                    .child(sub),
+            )
     }
 
     fn chart(&self, cx: &App) -> impl IntoElement {
         let st = self.state.read(cx);
         let t = cx.theme();
-        let max = st.traffic.iter().map(|s| s.up + s.down).max().unwrap_or(0).max(64 * 1024);
+        let max = st
+            .traffic
+            .iter()
+            .map(|s| s.up + s.down)
+            .max()
+            .unwrap_or(0)
+            .max(64 * 1024);
         let (down_c, up_c) = (t.chart_1, t.chart_2);
         card(cx)
             .child(
@@ -259,8 +327,20 @@ impl DashboardPage {
                             .items_center()
                             .text_xs()
                             .text_color(t.muted_foreground)
-                            .child(h_flex().gap_1p5().items_center().child(dot(down_c)).child(t!("stat.download")))
-                            .child(h_flex().gap_1p5().items_center().child(dot(up_c)).child(t!("stat.upload")))
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(dot(down_c))
+                                    .child(t!("stat.download")),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(dot(up_c))
+                                    .child(t!("stat.upload")),
+                            )
                             .child(t!("chart.peak", fmt_speed(max))),
                     ),
             )
@@ -303,12 +383,22 @@ impl DashboardPage {
         let rule_summary = if s.mode == ProxyMode::Rule {
             let label = match engine.active_rule_profile() {
                 Some(boxpilot_core::rules::RuleProfile::Daily) => t!("profile.daily").to_string(),
-                Some(boxpilot_core::rules::RuleProfile::MinimalBypassCn) => t!("profile.minimal").to_string(),
-                Some(boxpilot_core::rules::RuleProfile::StreamingGaming) => t!("profile.streaming").to_string(),
-                Some(boxpilot_core::rules::RuleProfile::DirectFirst) => t!("profile.direct_first").to_string(),
+                Some(boxpilot_core::rules::RuleProfile::MinimalBypassCn) => {
+                    t!("profile.minimal").to_string()
+                }
+                Some(boxpilot_core::rules::RuleProfile::StreamingGaming) => {
+                    t!("profile.streaming").to_string()
+                }
+                Some(boxpilot_core::rules::RuleProfile::DirectFirst) => {
+                    t!("profile.direct_first").to_string()
+                }
                 None => {
                     let active = engine.rule_providers().iter().filter(|p| p.enabled).count()
-                        + engine.custom_rules_parsed().iter().filter(|r| r.enabled && r.error.is_none()).count();
+                        + engine
+                            .custom_rules_parsed()
+                            .iter()
+                            .filter(|r| r.enabled && r.error.is_none())
+                            .count();
                     t!("dash.rules_custom", active)
                 }
             };
@@ -332,7 +422,9 @@ impl DashboardPage {
                                 .ghost()
                                 .xsmall()
                                 .label(t!("dash.manage_rules", summary))
-                                .on_click(move |_, _, cx| state_rules.update(cx, |s, cx| s.set_page(Page::Rules, cx))),
+                                .on_click(move |_, _, cx| {
+                                    state_rules.update(cx, |s, cx| s.set_page(Page::Rules, cx))
+                                }),
                         )
                     }),
             )
@@ -356,27 +448,39 @@ impl DashboardPage {
             .child(setting_row(
                 t!("quick.sysproxy"),
                 Some(t!("quick.sysproxy_desc")),
-                Toggle::new("sysproxy").checked(s.system_proxy).on_change(move |v, _, _| {
-                    let v = *v;
-                    e2.update_settings(|s| s.system_proxy = v)
-                }),
+                Toggle::new("sysproxy")
+                    .checked(s.system_proxy)
+                    .on_change(move |v, _, _| {
+                        let v = *v;
+                        e2.update_settings(|s| s.system_proxy = v)
+                    }),
                 cx,
             ))
             .child(divider(cx))
             .child(setting_row(
                 t!("quick.tun"),
-                Some(if tun_ok { t!("quick.tun_desc") } else if cfg!(windows) { t!("quick.tun_desc_admin") } else { t!("quick.tun_desc_grant") }),
-                Toggle::new("tun").checked(s.tun_enabled).on_change(|v, _, cx| super::toggle_tun(*v, cx)),
+                Some(if tun_ok {
+                    t!("quick.tun_desc")
+                } else if cfg!(windows) {
+                    t!("quick.tun_desc_admin")
+                } else {
+                    t!("quick.tun_desc_grant")
+                }),
+                Toggle::new("tun")
+                    .checked(s.tun_enabled)
+                    .on_change(|v, _, cx| super::toggle_tun(*v, cx)),
                 cx,
             ))
             .child(divider(cx))
             .child(setting_row(
                 t!("quick.lan"),
                 Some(t!("quick.lan_desc")),
-                Toggle::new("lan").checked(s.allow_lan).on_change(move |v, _, _| {
-                    let v = *v;
-                    e3.update_settings(|s| s.allow_lan = v)
-                }),
+                Toggle::new("lan")
+                    .checked(s.allow_lan)
+                    .on_change(move |v, _, _| {
+                        let v = *v;
+                        e3.update_settings(|s| s.allow_lan = v)
+                    }),
                 cx,
             ))
     }
@@ -388,7 +492,11 @@ impl DashboardPage {
         let t = cx.theme();
         let groups = engine.groups();
         let mut path: Vec<String> = Vec::new();
-        let mut now = groups.iter().find(|g| g.name == "Proxy").map(|g| g.now.clone()).unwrap_or_default();
+        let mut now = groups
+            .iter()
+            .find(|g| g.name == "Proxy")
+            .map(|g| g.now.clone())
+            .unwrap_or_default();
         while let Some(g) = groups.iter().find(|g| g.name == now && !g.now.is_empty()) {
             if path.len() > 4 {
                 break;
@@ -414,11 +522,18 @@ impl DashboardPage {
                     .ghost()
                     .icon(extra_icon(Lucide::Earth))
                     .label(t!("btn.change_node"))
-                    .on_click(move |_, _, cx| state.update(cx, |s, cx| s.set_page(Page::Proxies, cx))),
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |s, cx| s.set_page(Page::Proxies, cx))
+                    }),
             );
         let card = card(cx).gap_2().child(header);
         if !engine.status().is_running() || now.is_empty() {
-            return card.child(div().text_sm().text_color(t.muted_foreground).child(t!("status.disconnected")));
+            return card.child(
+                div()
+                    .text_sm()
+                    .text_color(t.muted_foreground)
+                    .child(t!("status.disconnected")),
+            );
         }
         let latency = match engine.delay(&now) {
             _ if engine.is_testing(&now) => Metric::Testing,
@@ -439,30 +554,65 @@ impl DashboardPage {
         };
         let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
         let (n1, n2, n3) = (now.clone(), now.clone(), now.clone());
-        let route = if protocol.is_empty() { path.join(" → ") } else { format!("{} · {protocol}", path.join(" → ")) };
+        let route = if protocol.is_empty() {
+            path.join(" → ")
+        } else {
+            format!("{} · {protocol}", path.join(" → "))
+        };
         card.child(
             h_flex()
                 .gap_2()
                 .items_center()
                 .min_w_0()
-                .when_some(engine.country(&now), |d, c| d.child(country_badge(&c, "dash-cc".into(), cx)))
-                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(outbound_label(&now))),
+                .when_some(engine.country(&now), |d, c| {
+                    d.child(country_badge(&c, "dash-cc".into(), cx))
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(outbound_label(&now)),
+                ),
         )
-        .when(!route.is_empty(), |d| d.child(div().text_xs().text_color(t.muted_foreground).truncate().child(route)))
+        .when(!route.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(t.muted_foreground)
+                    .truncate()
+                    .child(route),
+            )
+        })
         .when(now != "direct", |d| {
             d.child(
                 h_flex()
                     .gap_1()
                     .items_center()
-                    .child(metric_chip("dash-lat".into(), Lucide::Zap, latency, t!("tip.chip_latency"), cx, move |_, _| {
-                        e1.test_delays(vec![n1.clone()])
-                    }))
-                    .child(metric_chip("dash-real".into(), Lucide::Activity, real, t!("tip.chip_real"), cx, move |_, _| {
-                        e2.test_real_latency(vec![n2.clone()])
-                    }))
-                    .child(metric_chip("dash-spd".into(), Lucide::Gauge, speed, t!("tip.speed_one"), cx, move |_, _| {
-                        e3.speed_test(vec![n3.clone()])
-                    })),
+                    .child(metric_chip(
+                        "dash-lat".into(),
+                        Lucide::Zap,
+                        latency,
+                        t!("tip.chip_latency"),
+                        cx,
+                        move |_, _| e1.test_delays(vec![n1.clone()]),
+                    ))
+                    .child(metric_chip(
+                        "dash-real".into(),
+                        Lucide::Activity,
+                        real,
+                        t!("tip.chip_real"),
+                        cx,
+                        move |_, _| e2.test_real_latency(vec![n2.clone()]),
+                    ))
+                    .child(metric_chip(
+                        "dash-spd".into(),
+                        Lucide::Gauge,
+                        speed,
+                        t!("tip.speed_one"),
+                        cx,
+                        move |_, _| e3.speed_test(vec![n3.clone()]),
+                    )),
             )
         })
     }
@@ -494,7 +644,12 @@ impl DashboardPage {
                     ),
             )
             .when(subs.is_empty(), |d| {
-                d.child(div().text_sm().text_color(t.muted_foreground).child(t!("subs.none_yet")))
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(t.muted_foreground)
+                        .child(t!("subs.none_yet")),
+                )
             })
             .children(subs.iter().take(5).enumerate().map(|(i, sub)| {
                 let usage = sub.info.as_ref().filter(|x| x.total > 0).map(|x| {
@@ -503,7 +658,10 @@ impl DashboardPage {
                         format!("{} / {}", fmt_bytes(x.used()), fmt_bytes(x.total)),
                     )
                 });
-                let updated = sub.last_update.map(fmt_ago).unwrap_or_else(|| t!("subs.never_updated").to_string());
+                let updated = sub
+                    .last_update
+                    .map(fmt_ago)
+                    .unwrap_or_else(|| t!("subs.never_updated").to_string());
                 let error = sub.last_error.is_some();
                 let dot_c = if !sub.enabled {
                     t.muted_foreground
@@ -526,7 +684,13 @@ impl DashboardPage {
                                     .items_center()
                                     .min_w_0()
                                     .child(dot(dot_c))
-                                    .child(div().text_sm().min_w_0().truncate().child(sub.name.clone())),
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(sub.name.clone()),
+                                    ),
                             )
                             .child(
                                 div()
@@ -544,8 +708,19 @@ impl DashboardPage {
                             h_flex()
                                 .gap_2()
                                 .items_center()
-                                .child(div().flex_1().child(progress_bar(("dash-usage", i), pct, bar_c, cx)))
-                                .child(div().flex_none().text_xs().text_color(t.muted_foreground).child(text)),
+                                .child(div().flex_1().child(progress_bar(
+                                    ("dash-usage", i),
+                                    pct,
+                                    bar_c,
+                                    cx,
+                                )))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(t.muted_foreground)
+                                        .child(text),
+                                ),
                         )
                     })
             }))
@@ -555,7 +730,9 @@ impl DashboardPage {
                         .small()
                         .ghost()
                         .label(t!("btn.view_all", subs.len()))
-                        .on_click(move |_, _, cx| state.update(cx, |s, cx| s.set_page(Page::Subscriptions, cx))),
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |s, cx| s.set_page(Page::Subscriptions, cx))
+                        }),
                 )
             })
     }
@@ -590,8 +767,26 @@ impl Render for DashboardPage {
                 h_flex()
                     .gap_4()
                     .flex_wrap()
-                    .child(Self::stat("stat-up", IconName::ArrowUp, t!("stat.upload"), last.up as f32, speed, t!("stat.current").into(), c_up, cx))
-                    .child(Self::stat("stat-down", IconName::ArrowDown, t!("stat.download"), last.down as f32, speed, t!("stat.current").into(), c_down, cx))
+                    .child(Self::stat(
+                        "stat-up",
+                        IconName::ArrowUp,
+                        t!("stat.upload"),
+                        last.up as f32,
+                        speed,
+                        t!("stat.current").into(),
+                        c_up,
+                        cx,
+                    ))
+                    .child(Self::stat(
+                        "stat-down",
+                        IconName::ArrowDown,
+                        t!("stat.download"),
+                        last.down as f32,
+                        speed,
+                        t!("stat.current").into(),
+                        c_down,
+                        cx,
+                    ))
                     .child(Self::stat(
                         "stat-session",
                         extra_icon(Lucide::ArrowDownUp),

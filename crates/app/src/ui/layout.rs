@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use boxpilot_core::model::{Language, SavedWindow, Settings, UiFont};
 use gpui_kit::component::Theme;
-use gpui_kit::{App, Bounds, FontFallbacks, Pixels, SharedString, Size, Window, WindowBounds, point, px, size};
+use gpui_kit::{
+    App, Bounds, FontFallbacks, Pixels, SharedString, Size, Window, WindowBounds, point, px, size,
+};
 
 const BASE_FONT: f32 = 16.0;
 
@@ -69,10 +71,18 @@ pub fn set_surface_alpha(translucent: bool, glass: bool, frosted: bool, transpar
     TRANSLUCENT.store(translucent, Ordering::Relaxed);
     GLASS.store(translucent && glass, Ordering::Relaxed);
     FROSTED.store(translucent && frosted, Ordering::Relaxed);
-    let tier = if translucent { transparency_tier_for(transparency) } else { 0 };
+    let tier = if translucent {
+        transparency_tier_for(transparency)
+    } else {
+        0
+    };
     TRANSPARENCY_TIER.store(tier, Ordering::Relaxed);
     // Never fully clear: text needs something to sit on.
-    let a = if translucent { 1.0 - transparency.min(80) as f32 / 100.0 } else { 1.0 };
+    let a = if translucent {
+        1.0 - transparency.min(80) as f32 / 100.0
+    } else {
+        1.0
+    };
     let changed = (a - surface_alpha()).abs() > f32::EPSILON;
     SURFACE_ALPHA.store(a.to_bits(), Ordering::Relaxed);
     changed
@@ -118,7 +128,11 @@ pub fn apply_scale(settings: &Settings, cx: &mut App) -> bool {
     theme.mono_font_size = px(13.0 * s);
     // Align internal corner radii to the host platform's native window & control HIG:
     // Windows 11 Fluent 2 (8 px cards / 4 px controls), macOS & Linux (10 px cards / 5 px controls).
-    let (r_ctrl, r_card) = if cfg!(windows) { (4.0, 8.0) } else { (5.0, 10.0) };
+    let (r_ctrl, r_card) = if cfg!(windows) {
+        (4.0, 8.0)
+    } else {
+        (5.0, 10.0)
+    };
     theme.radius = px(r_ctrl * s);
     theme.radius_lg = px(r_card * s);
     let font_changed = apply_fonts(settings, cx);
@@ -136,7 +150,10 @@ pub fn register_bundled_fonts(cx: &mut App) {
     if GOOGLE_SANS_LOADED.load(Ordering::Relaxed) {
         return;
     }
-    match cx.text_system().add_fonts(vec![Cow::Borrowed(GOOGLE_SANS_TTF)]) {
+    match cx
+        .text_system()
+        .add_fonts(vec![Cow::Borrowed(GOOGLE_SANS_TTF)])
+    {
         Ok(()) => {
             GOOGLE_SANS_LOADED.store(true, Ordering::Relaxed);
             log::info!("registered bundled Google Sans font");
@@ -199,7 +216,11 @@ fn normalized_noto_cjk(family: &str, cx: &mut App) -> Option<SharedString> {
     };
     static SC_ALIAS: OnceLock<Option<SharedString>> = OnceLock::new();
     static TC_ALIAS: OnceLock<Option<SharedString>> = OnceLock::new();
-    let slot = if family == "Noto Sans SC" { &SC_ALIAS } else { &TC_ALIAS };
+    let slot = if family == "Noto Sans SC" {
+        &SC_ALIAS
+    } else {
+        &TC_ALIAS
+    };
     slot.get_or_init(|| {
         let mut candidates = Vec::new();
         if let Ok(win) = std::env::var("WINDIR") {
@@ -208,7 +229,11 @@ fn normalized_noto_cjk(family: &str, cx: &mut App) -> Option<SharedString> {
             candidates.push(std::path::PathBuf::from(r"C:\Windows\Fonts").join(file_name));
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            candidates.push(std::path::PathBuf::from(local).join(r"Microsoft\Windows\Fonts").join(file_name));
+            candidates.push(
+                std::path::PathBuf::from(local)
+                    .join(r"Microsoft\Windows\Fonts")
+                    .join(file_name),
+            );
         }
         let mut bytes = candidates.into_iter().find_map(|p| std::fs::read(p).ok())?;
         if !normalize_sfnt_for_ui(&mut bytes, family, alias) {
@@ -235,7 +260,11 @@ fn normalized_noto_cjk(family: &str, cx: &mut App) -> Option<SharedString> {
 /// ASCII byte length) so DirectWrite picks up the normalized copy cleanly.
 #[cfg(any(windows, test))]
 fn normalize_sfnt_for_ui(data: &mut [u8], old_family: &str, new_family: &str) -> bool {
-    if data.len() < 12 || old_family.len() != new_family.len() || !old_family.is_ascii() || !new_family.is_ascii() {
+    if data.len() < 12
+        || old_family.len() != new_family.len()
+        || !old_family.is_ascii()
+        || !new_family.is_ascii()
+    {
         return false;
     }
     let sfnt = &data[0..4];
@@ -269,8 +298,14 @@ fn normalize_sfnt_for_ui(data: &mut [u8], old_family: &str, new_family: &str) ->
     for i in 0..num_tables {
         let rec = 12 + i * 16;
         let tag = &data[rec..rec + 4];
-        let off = u32::from_be_bytes([data[rec + 8], data[rec + 9], data[rec + 10], data[rec + 11]]) as usize;
-        let len = u32::from_be_bytes([data[rec + 12], data[rec + 13], data[rec + 14], data[rec + 15]]) as usize;
+        let off = u32::from_be_bytes([data[rec + 8], data[rec + 9], data[rec + 10], data[rec + 11]])
+            as usize;
+        let len = u32::from_be_bytes([
+            data[rec + 12],
+            data[rec + 13],
+            data[rec + 14],
+            data[rec + 15],
+        ]) as usize;
         if off.checked_add(len).is_none_or(|end| end > data.len()) {
             return false;
         }
@@ -282,8 +317,12 @@ fn normalize_sfnt_for_ui(data: &mut [u8], old_family: &str, new_family: &str) ->
             _ => {}
         }
     }
-    let (Some((head_rec, head_off, head_len)), Some((hhea_rec, hhea_off, hhea_len)), Some((os2_rec, os2_off, os2_len)), Some((name_rec, name_off, name_len))) =
-        (head, hhea, os2, name)
+    let (
+        Some((head_rec, head_off, head_len)),
+        Some((hhea_rec, hhea_off, hhea_len)),
+        Some((os2_rec, os2_off, os2_len)),
+        Some((name_rec, name_off, name_len)),
+    ) = (head, hhea, os2, name)
     else {
         return false;
     };
@@ -335,7 +374,9 @@ fn normalize_sfnt_for_ui(data: &mut [u8], old_family: &str, new_family: &str) ->
             continue;
         }
         let start = str_base + soff;
-        let Some(end) = start.checked_add(slen) else { continue };
+        let Some(end) = start.checked_add(slen) else {
+            continue;
+        };
         if end > name_off + name_len {
             continue;
         }
@@ -378,7 +419,12 @@ pub fn resolve_ui_font(ui_font: UiFont, lang: Language, cx: &mut App) -> SharedS
     #[cfg(windows)]
     let system_ui_candidates: &[&str] = match resolved_lang {
         Language::SimplifiedChinese => &["Microsoft YaHei UI", "Segoe UI Variable", "Segoe UI"],
-        Language::TraditionalChinese => &["Microsoft JhengHei UI", "Microsoft YaHei UI", "Segoe UI Variable", "Segoe UI"],
+        Language::TraditionalChinese => &[
+            "Microsoft JhengHei UI",
+            "Microsoft YaHei UI",
+            "Segoe UI Variable",
+            "Segoe UI",
+        ],
         _ => &["Segoe UI Variable", "Segoe UI Variable Text", "Segoe UI"],
     };
     #[cfg(not(windows))]
@@ -524,7 +570,13 @@ pub fn metrics(window: &Window) -> Metrics {
     let available = width - sidebar - pad * 2.0;
     let content = available.clamp(240.0, MAX_CONTENT);
     let inset = pad + (available - MAX_CONTENT).max(0.0) / 2.0;
-    Metrics { compact_nav, narrow, sidebar, content, inset }
+    Metrics {
+        compact_nav,
+        narrow,
+        sidebar,
+        content,
+        inset,
+    }
 }
 
 /// How many columns of at least `min` (plus `gap` between them) fit in
@@ -547,13 +599,23 @@ pub fn initial_bounds(settings: &Settings, cx: &App) -> (WindowBounds, Size<Pixe
     if let Some(saved) = settings.window {
         let rect = Bounds::new(
             point(px(saved.x), px(saved.y)),
-            size(px(saved.width.max(min.width.as_f32())), px(saved.height.max(min.height.as_f32()))),
+            size(
+                px(saved.width.max(min.width.as_f32())),
+                px(saved.height.max(min.height.as_f32())),
+            ),
         );
         let center = rect.center();
-        let on_screen = cx.displays().iter().any(|d| d.visible_bounds().contains(&center));
+        let on_screen = cx
+            .displays()
+            .iter()
+            .any(|d| d.visible_bounds().contains(&center));
         if on_screen {
             return (
-                if saved.maximized { WindowBounds::Maximized(rect) } else { WindowBounds::Windowed(rect) },
+                if saved.maximized {
+                    WindowBounds::Maximized(rect)
+                } else {
+                    WindowBounds::Windowed(rect)
+                },
                 min,
             );
         }
@@ -565,7 +627,10 @@ pub fn initial_bounds(settings: &Settings, cx: &App) -> (WindowBounds, Size<Pixe
         visible.origin.x + px((vw - w) / 2.0),
         visible.origin.y + px((vh - h) / 2.0),
     );
-    (WindowBounds::Windowed(Bounds::new(origin, size(px(w), px(h)))), min)
+    (
+        WindowBounds::Windowed(Bounds::new(origin, size(px(w), px(h)))),
+        min,
+    )
 }
 
 /// Reads the window's restorable bounds for saving.
@@ -600,7 +665,11 @@ mod tests {
     #[test]
     fn sfnt_normalizer_unifies_vertical_metrics_and_aliases_family() {
         let mut copy = GOOGLE_SANS_TTF.to_vec();
-        assert!(normalize_sfnt_for_ui(&mut copy, "Google Sans", "BoxPilot UI"));
+        assert!(normalize_sfnt_for_ui(
+            &mut copy,
+            "Google Sans",
+            "BoxPilot UI"
+        ));
         // Verify GoogleSans.ttf itself already carries the unified 968/-241 metrics.
         let num = u16::from_be_bytes([GOOGLE_SANS_TTF[4], GOOGLE_SANS_TTF[5]]) as usize;
         for i in 0..num {
@@ -612,8 +681,10 @@ mod tests {
                 GOOGLE_SANS_TTF[rec + 11],
             ]) as usize;
             if &GOOGLE_SANS_TTF[rec..rec + 4] == b"OS/2" {
-                let w_asc = u16::from_be_bytes([GOOGLE_SANS_TTF[off + 74], GOOGLE_SANS_TTF[off + 75]]);
-                let w_desc = u16::from_be_bytes([GOOGLE_SANS_TTF[off + 76], GOOGLE_SANS_TTF[off + 77]]);
+                let w_asc =
+                    u16::from_be_bytes([GOOGLE_SANS_TTF[off + 74], GOOGLE_SANS_TTF[off + 75]]);
+                let w_desc =
+                    u16::from_be_bytes([GOOGLE_SANS_TTF[off + 76], GOOGLE_SANS_TTF[off + 77]]);
                 assert_eq!((w_asc, w_desc), (968, 241));
             }
         }
