@@ -1,5 +1,8 @@
 //! On-disk persistence: settings, subscriptions and converted nodes.
 
+mod recovery;
+
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -65,7 +68,7 @@ impl Paths {
     }
 
     #[cfg(unix)]
-    fn restrict_existing_credentials(&self) -> Result<()> {
+    fn restrict_existing_credentials(&self, recovery: &recovery::Recovery) -> Result<()> {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
         fn restrict(path: &Path) -> Result<()> {
@@ -82,16 +85,21 @@ impl Paths {
             Ok(())
         }
 
+        let protect = |path: &Path| {
+            if let Err(error) = restrict(path) {
+                let _ = recovery.block(path, format!("could not protect private file: {error:#}"));
+            }
+        };
         for path in [
             self.settings_file(), self.subs_file(), self.rules_file(), self.config_file(),
             self.root.join("settings.broken.json"), self.root.join("boxpilot.log"),
         ] {
-            restrict(&path).with_context(|| format!("protect {}", path.display()))?;
+            protect(&path);
         }
         for entry in std::fs::read_dir(&self.subs_dir)? {
             let path = entry?.path();
             if matches!(path.extension().and_then(|e| e.to_str()), Some("raw" | "json" | "cache" | "tmp")) {
-                restrict(&path).with_context(|| format!("protect {}", path.display()))?;
+                protect(&path);
             }
         }
         Ok(())
@@ -156,7 +164,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     #[cfg(windows)]
     let _guard = {
         static REPLACE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        REPLACE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::lock(&REPLACE)
     };
     tmp.persist(path)
         .map_err(|err| err.error)
@@ -168,19 +176,40 @@ fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
     write_atomic(path, &serde_json::to_vec_pretty(value)?)
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(
-            serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?,
-        )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
+#[derive(Deserialize)]
+#[serde(try_from = "Vec<Subscription>")]
+struct SubscriptionIndex(Vec<Subscription>);
+
+impl TryFrom<Vec<Subscription>> for SubscriptionIndex {
+    type Error = String;
+
+    fn try_from(subs: Vec<Subscription>) -> std::result::Result<Self, Self::Error> {
+        let mut ids = HashSet::new();
+        let mut generations = HashSet::new();
+        for sub in &subs {
+            if !safe_id(&sub.id) || !ids.insert(sub.id.to_ascii_lowercase())
+                || sub.cache_generation.is_some_and(|g| !generations.insert(g)) {
+                return Err("invalid or duplicate subscription id or cache reference".into());
+            }
+        }
+        Ok(Self(subs))
     }
 }
+
+fn safe_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+#[derive(Deserialize, Serialize)]
+struct Cached { raw: String, nodes: Vec<Node> }
 
 #[derive(Clone)]
 pub struct Store {
     pub paths: Paths,
+    recovery: std::sync::Arc<recovery::Recovery>,
+    #[cfg(test)]
+    pub(crate) index_write_hook: std::sync::Arc<std::sync::Mutex<Option<Box<dyn Fn(bool) + Send>>>>,
+    state_poisoned: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Set by a reset: nothing may write the deleted files back.
     frozen: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -188,9 +217,14 @@ pub struct Store {
 impl Store {
     pub fn new(paths: Paths) -> Result<Self> {
         paths.ensure()?;
+        let recovery = std::sync::Arc::new(recovery::Recovery::default());
         #[cfg(unix)]
-        paths.restrict_existing_credentials()?;
-        Ok(Self { paths, frozen: Default::default() })
+        paths.restrict_existing_credentials(&recovery)?;
+        Ok(Self {
+            paths, frozen: Default::default(), recovery, state_poisoned: Default::default(),
+            #[cfg(test)]
+            index_write_hook: Default::default(),
+        })
     }
 
     /// Stops all further saves (the app is about to restart after a reset).
@@ -202,148 +236,213 @@ impl Store {
         self.frozen.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    pub fn load_settings(&self) -> Settings {
-        match read_json::<Settings>(&self.paths.settings_file()) {
-            Ok(Some(s)) => s,
-            Ok(None) => Settings::default(),
-            Err(e) => {
-                log::error!("settings unreadable, using defaults: {e:#}");
-                if let Ok(bytes) = std::fs::read(self.paths.settings_file()) {
-                    let _ = write_atomic(&self.paths.root.join("settings.broken.json"), &bytes);
-                }
-                Settings::default()
+    pub(crate) fn require_write(&self, path: &Path) -> Result<()> {
+        anyhow::ensure!(!self.frozen(), "store is closed for reset");
+        anyhow::ensure!(!self.state_poisoned.load(std::sync::atomic::Ordering::Acquire),
+            "state recovery required; restart BoxPilot before saving");
+        self.recovery.check(path)
+    }
+
+    pub(crate) fn block_subscription_writes(&self) {
+        let _ = self.recovery.block(&self.paths.subs_file(), "subscription writer interrupted; restart to reload the committed index".into());
+    }
+
+    pub(crate) fn block_state_writes(&self) {
+        self.state_poisoned.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn recovery_messages(&self) -> Vec<String> { self.recovery.messages() }
+
+    pub(crate) fn protected(&self, path: &Path) -> bool { self.recovery.check(path).is_err() }
+
+    fn load<T: DeserializeOwned + Default>(&self, path: &Path) -> T {
+        self.recovery.read(path).ok().flatten().unwrap_or_default()
+    }
+
+    fn save<T: Serialize + ?Sized>(&self, path: &Path, data: &T) -> Result<()> {
+        self.require_write(path)?;
+        write_json(path, data)
+    }
+
+    pub fn load_settings(&self) -> Settings { self.load(&self.paths.settings_file()) }
+
+    pub fn save_settings(&self, s: &Settings) -> Result<()> { self.save(&self.paths.settings_file(), s) }
+
+    pub fn load_rule_providers(&self) -> Vec<crate::rules::RuleProvider> { self.load(&self.paths.rules_file()) }
+
+    pub fn save_rule_providers(&self, providers: &[crate::rules::RuleProvider]) -> Result<()> {
+        self.save(&self.paths.rules_file(), providers)
+    }
+
+    pub fn load_custom_rule_groups(&self) -> Vec<crate::rules::CustomRuleGroup> {
+        self.load(&self.paths.custom_rule_groups_file())
+    }
+
+    pub fn save_custom_rule_groups(&self, groups: &[crate::rules::CustomRuleGroup]) -> Result<()> {
+        self.save(&self.paths.custom_rule_groups_file(), groups)
+    }
+
+    pub fn load_subscriptions(&self) -> Vec<Subscription> {
+        self.recovery.read::<SubscriptionIndex>(&self.paths.subs_file())
+            .ok().flatten().map(|index| index.0).unwrap_or_default()
+    }
+
+    pub fn save_subscriptions(&self, subs: &[Subscription]) -> Result<()> {
+        #[cfg(test)]
+        if let Some(hook) = crate::lock(&self.index_write_hook).as_ref() { hook(false); }
+        self.save(&self.paths.subs_file(), subs)?;
+        #[cfg(test)]
+        if let Some(hook) = crate::lock(&self.index_write_hook).as_ref() { hook(true); }
+        Ok(())
+    }
+
+    pub(crate) fn generation_path(&self, generation: u64) -> PathBuf {
+        self.paths.subs_dir.join(format!(".bp-{generation:016x}.cache"))
+    }
+
+    pub(crate) fn check_subscription(&self, sub: &Subscription) -> Result<()> {
+        self.require_write(&self.paths.subs_file())?;
+        anyhow::ensure!(safe_id(&sub.id), "invalid subscription id");
+        if let Some(generation) = sub.cache_generation {
+            return self.recovery.check(&self.generation_path(generation));
+        }
+        self.recovery.check(&self.paths.cache_file(&sub.id))?;
+        self.recovery.check(&self.paths.nodes_file(&sub.id))?;
+        self.recovery.check(&self.paths.raw_file(&sub.id))
+    }
+
+    fn cached(&self, sub: &Subscription) -> Result<Option<Cached>> {
+        anyhow::ensure!(safe_id(&sub.id), "invalid subscription id");
+        if let Some(generation) = sub.cache_generation {
+            let path = self.generation_path(generation);
+            let cache = self.recovery.read(&path)?.ok_or_else(|| self.recovery.block(&path, "referenced cache is missing".into()))?;
+            return Ok(Some(cache));
+        }
+        self.recovery.read(&self.paths.cache_file(&sub.id))
+    }
+
+    pub(crate) fn subscription_nodes(&self, sub: &Subscription) -> Result<Vec<Node>> {
+        self.check_subscription(sub)?;
+        if let Some(cache) = self.cached(sub)? { return Ok(cache.nodes); }
+        let path = self.paths.nodes_file(&sub.id);
+        match self.recovery.read(&path)? {
+            Some(nodes) => Ok(nodes),
+            None if sub.node_count == 0 => Ok(Vec::new()),
+            None => Err(self.recovery.block(&path, "referenced nodes are missing".into())),
+        }
+    }
+
+    fn indexed(&self, id: &str) -> Result<Subscription> {
+        anyhow::ensure!(safe_id(id), "invalid subscription id");
+        let subs: Option<SubscriptionIndex> = self.recovery.read(&self.paths.subs_file())?;
+        Ok(subs.and_then(|s| s.0.into_iter().find(|s| s.id == id))
+            .unwrap_or_else(|| Subscription { id: id.into(), ..Default::default() }))
+    }
+
+    pub fn load_nodes(&self, id: &str) -> Vec<Node> {
+        self.indexed(id).and_then(|s| self.subscription_nodes(&s)).unwrap_or_default()
+    }
+
+    pub fn load_raw(&self, id: &str) -> Option<String> {
+        self.indexed(id).and_then(|s| self.read_body(&s)).ok().flatten()
+    }
+
+    pub(crate) fn read_body(&self, sub: &Subscription) -> Result<Option<String>> {
+        self.check_subscription(sub)?;
+        if let Some(cache) = self.cached(sub)? { return Ok(Some(cache.raw)); }
+        let path = self.paths.raw_file(&sub.id);
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => Ok(Some(raw)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(self.recovery.block(&path, e.to_string())),
+        }
+    }
+
+    /// A staged generation is invisible until the index names it.
+    pub(crate) fn stage_content(&self, sub: &Subscription, raw: &str, nodes: &[Node]) -> Result<u64> {
+        self.check_subscription(sub)?;
+        #[derive(Serialize)]
+        struct Content<'a> { raw: &'a str, nodes: &'a [Node] }
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.paths.subs_dir)?;
+        let mut writer = std::io::BufWriter::new(tmp.as_file_mut());
+        serde_json::to_writer(&mut writer, &Content { raw, nodes })?;
+        writer.flush()?;
+        drop(writer);
+        let generation = rand::random();
+        tmp.persist_noclobber(self.generation_path(generation))?;
+        Ok(generation)
+    }
+
+    pub(crate) fn discard_generation(&self, generation: u64) {
+        self.remove_cache_file(&self.generation_path(generation));
+    }
+
+    pub(crate) fn retire(&self, sub: &Subscription) {
+        if let Some(generation) = sub.cache_generation {
+            self.remove_cache_file(&self.generation_path(generation));
+        } else if safe_id(&sub.id) {
+            for path in [self.paths.cache_file(&sub.id), self.paths.nodes_file(&sub.id), self.paths.raw_file(&sub.id)] {
+                self.remove_cache_file(&path);
             }
         }
     }
 
-    pub fn save_settings(&self, s: &Settings) -> Result<()> {
-        if self.frozen() {
-            return Ok(());
+    fn remove_cache_file(&self, path: &Path) {
+        if let Err(e) = std::fs::remove_file(path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("could not retire cache {}: {e}", path.display());
+            }
         }
-        write_json(&self.paths.settings_file(), s)
     }
 
-    pub fn load_rule_providers(&self) -> Vec<crate::rules::RuleProvider> {
-        read_json(&self.paths.rules_file())
-            .unwrap_or_else(|e| {
-                log::error!("rule providers unreadable: {e:#}");
-                None
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn save_rule_providers(&self, providers: &[crate::rules::RuleProvider]) -> Result<()> {
-        if self.frozen() {
-            return Ok(());
+    // Reclaim only our generation files, after loading a healthy index.
+    pub(crate) fn collect_generations(&self, subs: &[Subscription]) {
+        if !self.paths.subs_file().is_file() || self.protected(&self.paths.subs_file()) { return; }
+        let live: HashSet<_> = subs.iter().filter_map(|s| s.cache_generation).collect();
+        if let Ok(files) = std::fs::read_dir(&self.paths.subs_dir) {
+            for file in files.flatten() {
+                let name = file.file_name();
+                let Some(hex) = name.to_str().and_then(|s| s.strip_prefix(".bp-")).and_then(|s| s.strip_suffix(".cache")) else { continue };
+                if hex.len() == 16 && u64::from_str_radix(hex, 16).is_ok_and(|g| !live.contains(&g)) {
+                    self.remove_cache_file(&file.path());
+                }
+            }
         }
-        write_json(&self.paths.rules_file(), providers)
     }
 
-    pub fn load_custom_rule_groups(&self) -> Vec<crate::rules::CustomRuleGroup> {
-        read_json(&self.paths.custom_rule_groups_file())
-            .unwrap_or_else(|e| {
-                log::error!("custom rule groups unreadable: {e:#}");
-                None
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn save_custom_rule_groups(&self, groups: &[crate::rules::CustomRuleGroup]) -> Result<()> {
-        if self.frozen() {
-            return Ok(());
-        }
-        write_json(&self.paths.custom_rule_groups_file(), groups)
-    }
-
-    pub fn load_subscriptions(&self) -> Vec<Subscription> {
-        read_json(&self.paths.subs_file())
-            .unwrap_or_else(|e| {
-                log::error!("subscriptions unreadable: {e:#}");
-                None
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn save_subscriptions(&self, subs: &[Subscription]) -> Result<()> {
-        if self.frozen() {
-            return Ok(());
-        }
-        write_json(&self.paths.subs_file(), subs)
-    }
-
-    pub fn load_nodes(&self, id: &str) -> Vec<Node> {
-        #[derive(Deserialize)]
-        struct Cached { nodes: Vec<Node> }
-        read_json::<Cached>(&self.paths.cache_file(id))
-            .and_then(|cache| match cache {
-                Some(c) => Ok(Some(c.nodes)),
-                None => read_json(&self.paths.nodes_file(id)),
-            })
-            .unwrap_or_else(|e| {
-                log::error!("nodes for {id} unreadable: {e:#}");
-                None
-            })
-            .unwrap_or_default()
+    // Legacy standalone cache writers. An indexed generation can only be replaced
+    // together with its index through Engine.
+    fn legacy_writer(&self, id: &str) -> Result<Subscription> {
+        let sub = self.indexed(id)?;
+        self.check_subscription(&sub)?;
+        anyhow::ensure!(sub.cache_generation.is_none(), "use a subscription transaction to update this cache");
+        Ok(sub)
     }
 
     pub fn save_nodes(&self, id: &str, nodes: &[Node]) -> Result<()> {
-        if self.frozen() {
-            return Ok(());
+        let sub = self.legacy_writer(id)?;
+        if let Some(cache) = self.cached(&sub)? {
+            return self.save_content(id, &cache.raw, nodes);
         }
-        if self.paths.cache_file(id).exists() {
-            let raw = self.read_raw(id)?.context("missing subscription body")?;
-            return self.save_content(id, &raw, nodes);
-        }
-        write_json(&self.paths.nodes_file(id), nodes)
+        self.save(&self.paths.nodes_file(id), nodes)
+    }
+
+    pub fn save_raw(&self, id: &str, raw: &str) -> Result<()> {
+        let sub = self.legacy_writer(id)?;
+        if let Some(cache) = self.cached(&sub)? { return self.save_content(id, raw, &cache.nodes); }
+        write_atomic(&self.paths.raw_file(id), raw.as_bytes())
     }
 
     pub fn delete_nodes(&self, id: &str) {
-        let _ = std::fs::remove_file(self.paths.cache_file(id));
-        let _ = std::fs::remove_file(self.paths.nodes_file(id));
-        let _ = std::fs::remove_file(self.paths.raw_file(id));
+        if let Ok(sub) = self.legacy_writer(id) { self.retire(&sub); }
     }
 
-    /// The last downloaded subscription body, kept so filters can be re-applied offline.
-    pub fn save_raw(&self, id: &str, content: &str) -> Result<()> {
-        if self.frozen() {
-            return Ok(());
-        }
-        #[derive(Deserialize)]
-        struct Cached { nodes: Vec<Node> }
-        if let Some(cache) = read_json::<Cached>(&self.paths.cache_file(id))? {
-            return self.save_content(id, content, &cache.nodes);
-        }
-        write_atomic(&self.paths.raw_file(id), content.as_bytes())
-    }
-
-    pub fn load_raw(&self, id: &str) -> Option<String> {
-        self.read_raw(id).ok().flatten()
-    }
-
-    pub(crate) fn read_raw(&self, id: &str) -> Result<Option<String>> {
-        #[derive(Deserialize)]
-        struct Cached { raw: String }
-        if let Some(cache) = read_json::<Cached>(&self.paths.cache_file(id))? {
-            return Ok(Some(cache.raw));
-        }
-        match std::fs::read_to_string(self.paths.raw_file(id)) {
-            Ok(raw) => Ok(Some(raw)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    /// A single rename commits the body and the nodes derived from it together.
-    pub(crate) fn save_content(&self, id: &str, raw: &str, nodes: &[Node]) -> Result<()> {
-        #[derive(Serialize)]
-        struct Cached<'a> { raw: &'a str, nodes: &'a [Node] }
-        if self.frozen() {
-            return Ok(());
-        }
-        write_atomic(&self.paths.cache_file(id), &serde_json::to_vec(&Cached { raw, nodes })?)?;
-        // Older versions kept these in separate files. Migrate only after commit.
-        let _ = std::fs::remove_file(self.paths.raw_file(id));
-        let _ = std::fs::remove_file(self.paths.nodes_file(id));
+    fn save_content(&self, id: &str, raw: &str, nodes: &[Node]) -> Result<()> {
+        self.legacy_writer(id)?;
+        let cache = Cached { raw: raw.into(), nodes: nodes.to_vec() };
+        self.save(&self.paths.cache_file(id), &cache)?;
+        self.remove_cache_file(&self.paths.raw_file(id));
+        self.remove_cache_file(&self.paths.nodes_file(id));
         Ok(())
     }
 }

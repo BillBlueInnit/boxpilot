@@ -94,6 +94,7 @@ static TABLE: &[(&str, [&str; 4])] = &[
     ("nav.dashboard", ["Dashboard", "仪表盘", "儀表板", "Обзор"]),
     ("nav.proxies", ["Proxies", "代理", "代理", "Прокси"]),
     ("nav.subscriptions", ["Subscriptions", "订阅", "訂閱", "Подписки"]),
+    ("subs.recovery", ["Recovery required", "需要恢复", "需要還原", "Требуется восстановление"]),
     ("nav.rules", ["Rules", "规则", "規則", "Правила"]),
     ("nav.connections", ["Connections", "连接", "連線", "Соединения"]),
     ("nav.logs", ["Logs", "日志", "日誌", "Журнал"]),
@@ -684,6 +685,8 @@ static TABLE: &[(&str, [&str; 4])] = &[
     ("tray.quit", ["Quit", "退出", "結束", "Выход"]),
     // Notices
     ("notice.save_failed", ["Saving failed: {0}", "保存失败：{0}", "儲存失敗：{0}", "Не удалось сохранить: {0}"]),
+    ("notice.storage_recovery", ["Read-only until repaired. Close BoxPilot, restore or repair the indicated file, then restart. {0}", "受影响的数据已设为只读。请关闭 BoxPilot，恢复或修复下列文件，再重新启动。{0}", "受影響的資料已設為唯讀。請關閉 BoxPilot，還原或修復下列檔案，再重新啟動。{0}", "Данные доступны только для чтения. Закройте BoxPilot, восстановите указанный файл и перезапустите приложение. {0}"]),
+    ("notice.state_recovery", ["Engine state was interrupted. Restart BoxPilot before saving.", "引擎状态更新中断，请重启 BoxPilot 后再保存。", "引擎狀態更新中斷，請重新啟動 BoxPilot 後再儲存。", "Обновление состояния прервано. Перезапустите BoxPilot перед сохранением."]),
     ("notice.core_exited", ["{0}", "{0}", "{0}", "{0}"]),
     ("notice.sysproxy_failed", ["System proxy: {0}", "系统代理：{0}", "系統代理：{0}", "Системный прокси: {0}"]),
     ("notice.tun_dns_failed", ["TUN DNS: {0}", "TUN DNS：{0}", "TUN DNS：{0}", "DNS для TUN: {0}"]),

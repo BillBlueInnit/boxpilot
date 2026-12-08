@@ -103,12 +103,12 @@ fn restore_locked(marker: &Path) -> Result<()> {
 }
 
 pub(crate) fn restore(marker: &Path) -> Result<()> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::lock(&LOCK);
     restore_locked(marker)
 }
 
 pub(crate) fn apply(marker: &Path, server: &str, bypass: &str) -> Result<()> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::lock(&LOCK);
     restore_locked(marker)?;
     let entries = proxy_changes(server, bypass)?;
     crate::store::write_atomic(marker, &serde_json::to_vec(&entries)?)?;

@@ -444,6 +444,9 @@ impl SubInfo {
 #[serde(default)]
 pub struct Subscription {
     pub id: String,
+    /// Immutable cache selected by subscriptions.json. Older entries use the legacy files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_generation: Option<u64>,
     pub name: String,
     /// Remote URL. Empty for local (pasted) subscriptions.
     pub url: String,
@@ -471,6 +474,7 @@ impl Default for Subscription {
     fn default() -> Self {
         Self {
             id: String::new(),
+            cache_generation: None,
             name: String::new(),
             url: String::new(),
             enabled: true,

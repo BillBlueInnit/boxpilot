@@ -39,6 +39,7 @@ impl SubscriptionsPage {
         let engine = self.state.read(cx).engine.clone();
         let t = cx.theme();
         let updating = engine.is_updating(&sub.id);
+        let read_only = engine.subscription_read_only(sub);
         let remote = sub.is_remote();
         let now = now_unix();
 
@@ -72,7 +73,7 @@ impl SubscriptionsPage {
             .id(SharedString::from(format!("sub-card-{}", sub.id)))
             .gap_2()
             .when(!sub.enabled, |d| d.opacity(0.65))
-            .when(selecting, |d| {
+            .when(selecting && !read_only, |d| {
                 d.cursor_pointer().on_click(move |_, _, cx| {
                     let _ = this.update(cx, |page, cx| {
                         page.sel.toggle(&pick_id);
@@ -119,6 +120,7 @@ impl SubscriptionsPage {
                                             .child(if sub.name.is_empty() { t!("subs.untitled").to_string() } else { sub.display_name() }),
                                     )
                                     .when(!remote, |d| d.child(pill(t!("subs.local"), t.muted_foreground, t.muted)))
+                                    .when(read_only, |d| d.child(pill(t!("subs.recovery"), t.danger, t.danger.opacity(0.12))))
                                     .when(updating, |d| d.child(pill(t!("subs.updating"), t.info, t.info.opacity(0.12))))
                                     .when(sub.last_error.is_some() && !updating, |d| {
                                         d.child(pill(t!("subs.update_failed"), t.danger, t.danger.opacity(0.12)))
@@ -132,7 +134,7 @@ impl SubscriptionsPage {
                                     .child(if remote { sub.source_host() } else { t!("subs.pasted").to_string() }),
                             ),
                     )
-                    .when(!selecting, |d| d.child(
+                    .when(!selecting && !read_only, |d| d.child(
                         h_flex()
                             .gap_1()
                             .items_center()
@@ -416,8 +418,13 @@ impl Render for SubscriptionsPage {
         let subtitle = t!("subs.subtitle", subs.len(), engine.total_nodes());
         let local = super::local_nodes::card_view(cx).map(|c| c.into_any_element());
         let has_local = local.is_some();
+        let read_only = engine.subscriptions_read_only();
+        let actions = if read_only { Vec::new() } else { actions };
         page(t!("nav.subscriptions"), Some(subtitle), actions, cx)
-            .when(subs.is_empty() && !has_local, |d| {
+            .children(engine.recovery_messages().into_iter().map(|issue| {
+                card(cx).child(t!("notice.storage_recovery", issue))
+            }))
+            .when(subs.is_empty() && !has_local && !read_only, |d| {
                 d.child(card(cx).child(empty_state(
                     extra_icon(Lucide::Rss),
                     t!("subs.empty_title"),
@@ -482,9 +489,8 @@ impl SubEditor {
             ..Default::default()
         });
         let local = original.as_ref().is_some_and(|s| !s.is_remote()) || matches!(prefill, Some(Prefill::Content(_)));
-        let content_text = match (&prefill, &original) {
-            (Some(Prefill::Content(c)), _) => c.clone(),
-            (_, Some(s)) if !s.is_remote() => std::fs::read_to_string(engine.paths().subs_dir.join(format!("{}.raw", s.id))).unwrap_or_default(),
+        let content_text = match &prefill {
+            Some(Prefill::Content(c)) => c.clone(),
             _ => String::new(),
         };
         let url_text = match &prefill {
@@ -714,6 +720,16 @@ impl Render for SubEditor {
 
 pub fn open_editor(original: Option<Subscription>, prefill: Option<Prefill>, window: &mut Window, cx: &mut App) {
     let editing = original.is_some();
+    let prefill = if let Some(sub) = original.as_ref().filter(|s| !s.is_remote() && prefill.is_none()) {
+        match AppState::engine(cx).subscription_body(&sub.id) {
+            Ok(Some(body)) => Some(Prefill::Content(body)),
+            Ok(None) => None,
+            Err(err) => {
+                super::toast::error(t!("notice.storage_recovery", err), window, cx);
+                return;
+            }
+        }
+    } else { prefill };
     let editor = cx.new(|cx| SubEditor::new(original, prefill, window, cx));
     let first = Rc::new(Cell::new(true));
     window.open_dialog(cx, move |dialog, window, cx| {

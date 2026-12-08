@@ -251,6 +251,7 @@ struct BuildMeta {
 struct State {
     settings: Settings,
     subs: Vec<Subscription>,
+    retry_after: HashMap<String, i64>,
     nodes: HashMap<String, Vec<Node>>,
     status: CoreStatus,
     core_version: Option<CoreVersion>,
@@ -295,6 +296,7 @@ struct ProbePool {
 struct ProbeLease {
     slot: usize,
     _permit: OwnedSemaphorePermit,
+    sem: Arc<Semaphore>,
     free: Arc<Mutex<Vec<usize>>>,
 }
 
@@ -306,10 +308,22 @@ impl ProbePool {
         }
     }
 
-    async fn acquire(&self) -> ProbeLease {
-        let permit = self.sem.clone().acquire_owned().await.expect("probe semaphore");
-        let slot = self.free.lock().unwrap().pop().unwrap_or(0);
-        ProbeLease { slot, _permit: permit, free: self.free.clone() }
+    async fn acquire(&self) -> Option<ProbeLease> {
+        let permit = self.sem.clone().acquire_owned().await.ok()?;
+        let mut free = match self.free.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                log::error!("probe slots poisoned; disabling probes until restart");
+                self.sem.close();
+                return None;
+            }
+        };
+        let Some(slot) = free.pop() else {
+            log::error!("probe pool has a permit but no free slot; closing pool");
+            self.sem.close();
+            return None;
+        };
+        Some(ProbeLease { slot, _permit: permit, sem: self.sem.clone(), free: self.free.clone() })
     }
 }
 
@@ -329,7 +343,12 @@ impl ProbeLease {
 
 impl Drop for ProbeLease {
     fn drop(&mut self) {
-        self.free.lock().unwrap().push(self.slot);
+        if let Ok(mut free) = self.free.lock() {
+            free.push(self.slot);
+        } else {
+            log::error!("could not return a probe slot; disabling probes until restart");
+            self.sem.close();
+        }
     }
 }
 
@@ -403,20 +422,20 @@ impl Engine {
         }
         if settings.clash_api_secret.is_empty() {
             settings.clash_api_secret = random_secret();
-            store.save_settings(&settings)?;
+            if !store.protected(&store.paths.settings_file()) { store.save_settings(&settings)?; }
         }
         if settings.probe_port == 0 {
             // Any free port, kept from then on so the config stays stable.
             if let Ok(port) = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()) {
                 settings.probe_port = port;
-                store.save_settings(&settings)?;
+                if !store.protected(&store.paths.settings_file()) { store.save_settings(&settings)?; }
             }
         }
         let subs = store.load_subscriptions();
-        let nodes = subs
-            .iter()
-            .map(|s| (s.id.clone(), store.load_nodes(&s.id)))
-            .collect();
+        let nodes = subs.iter().filter_map(|sub| {
+            store.subscription_nodes(sub).ok().map(|nodes| (sub.id.clone(), nodes))
+        }).collect();
+        if store.recovery_messages().is_empty() { store.collect_generations(&subs); }
         let providers = store.load_rule_providers();
         let custom_groups = store.load_custom_rule_groups();
         let (tx, rx) = mpsc::unbounded_channel();
@@ -428,6 +447,7 @@ impl Engine {
             state: Mutex::new(State {
                 settings,
                 subs,
+                retry_after: HashMap::new(),
                 nodes,
                 status: CoreStatus::Stopped,
                 core_version: None,
@@ -471,14 +491,50 @@ impl Engine {
             wake_scheduler: Notify::new(),
             wake_auto: Notify::new(),
         });
+        for message in engine.recovery_messages() {
+            engine.notice(NoticeKind::Error, Msg::new("notice.storage_recovery").arg(message));
+        }
         Ok((engine, rx))
     }
 
     // ---------------------------------------------------------------- state
 
     fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
-        f(&mut self.state.lock().unwrap())
+        let mut state = self.state.lock().unwrap_or_else(|poison| {
+            // The interrupted mutation may have left related collections inconsistent.
+            // Keep getters and shutdown available, but protect durable user data.
+            self.store.block_state_writes();
+            self.state.clear_poison();
+            log::error!("engine state poisoned; restart required before saving");
+            self.notice(NoticeKind::Error, Msg::new("notice.state_recovery"));
+            poison.into_inner()
+        });
+        f(&mut state)
     }
+
+    fn subscription_writer(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.subscription_commit.lock().unwrap_or_else(|poison| {
+            // A writer may have installed the index without publishing it in State.
+            self.store.block_subscription_writes();
+            self.subscription_commit.clear_poison();
+            self.notice(NoticeKind::Error, Msg::new("notice.state_recovery"));
+            poison.into_inner()
+        })
+    }
+
+    pub fn subscriptions_read_only(&self) -> bool { self.store.require_write(&self.store.paths.subs_file()).is_err() }
+
+    pub fn subscription_body(&self, id: &str) -> Result<Option<String>> {
+        let _writer = self.subscription_writer();
+        let sub = self.subscription(id).context("subscription not found")?;
+        self.store.read_body(&sub)
+    }
+
+    pub fn subscription_read_only(&self, sub: &Subscription) -> bool {
+        self.store.check_subscription(sub).is_err()
+    }
+
+    pub fn recovery_messages(&self) -> Vec<String> { self.store.recovery_messages() }
 
     fn emit(&self, e: Event) {
         let _ = self.tx.send(e);
@@ -555,7 +611,7 @@ impl Engine {
 
     /// The embedded core stopped by itself (VPN revoked, service killed).
     pub fn core_exited(&self, reason: impl Into<String>) {
-        if let Some(tx) = self.host_exit.lock().unwrap().take() {
+        if let Some(tx) = crate::lock(&self.host_exit).take() {
             let _ = tx.send(reason.into());
         }
     }
@@ -719,15 +775,6 @@ impl Engine {
         self.with(|s| s.last_error.as_deref().unwrap_or_default().to_string())
     }
 
-    fn save_subs(&self) {
-        let _save = self.list_save.lock().unwrap();
-        let subs = self.with(|s| s.subs.clone());
-        if let Err(e) = self.store.save_subscriptions(&subs) {
-            self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
-        }
-        self.emit(Event::Subscriptions);
-    }
-
     fn mixed_proxy_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.with(|s| s.settings.mixed_port))
     }
@@ -827,7 +874,10 @@ impl Engine {
     /// the system proxy), removes login start when settings go, and deletes
     /// the files. Nothing is saved afterwards; the caller restarts the app.
     pub fn reset_blocking(&self, scope: ResetScope) {
-        self.store.freeze();
+        {
+            let _writer = self.subscription_writer();
+            self.store.freeze();
+        }
         self.shutdown_blocking();
         let paths = &self.store.paths;
         let remove = |path: PathBuf| {
@@ -944,7 +994,7 @@ impl Engine {
                 // Errors from an earlier run must not explain this one.
                 self.with(|s| s.last_error = None);
                 let (exit_tx, mut exit_rx) = oneshot::channel();
-                *self.host_exit.lock().unwrap() = Some(exit_tx);
+                *crate::lock(&self.host_exit) = Some(exit_tx);
                 host.start(serde_json::to_string(&built.config)?)
                     .await
                     .context("could not start the core")?;
@@ -1251,7 +1301,7 @@ impl Engine {
             }
             req = &mut kill_rx => {
                 // Our own stop: the host's exit report is expected, not a crash.
-                self.host_exit.lock().unwrap().take();
+                crate::lock(&self.host_exit).take();
                 host.stop().await;
                 if let Ok(done) = req {
                     let _ = done.send(());
@@ -1643,18 +1693,18 @@ impl Engine {
 
     /// Applies a settings change, persisting it and reloading only what is needed.
     pub fn update_settings(self: &Arc<Self>, f: impl FnOnce(&mut Settings)) {
-        let commit = self.settings_commit.lock().unwrap();
-        let (old, new) = self.with(|s| {
-            let old = s.settings.clone();
-            f(&mut s.settings);
-            (old, s.settings.clone())
-        });
+        let commit = crate::lock(&self.settings_commit);
+        let old = self.settings();
+        let mut new = old.clone();
+        f(&mut new);
         if old == new {
             return;
         }
         if let Err(e) = self.store.save_settings(&new) {
             self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
+            return;
         }
+        self.with(|s| s.settings = new.clone());
         drop(commit);
         self.emit(Event::Settings);
         if old.auto_strategy != new.auto_strategy
@@ -1721,7 +1771,11 @@ impl Engine {
         }).transpose()?;
         let id = sub.id.clone();
         let remote = sub.is_remote();
-        self.commit_subscription(sub, content)?;
+        sub.cache_generation = None;
+        {
+            let _writer = self.subscription_writer();
+            self.commit_subscription(sub, content)?;
+        }
         if remote {
             self.update_subscription(&id);
         } else {
@@ -1740,52 +1794,34 @@ impl Engine {
             bail!("{}", parsed.skipped.first().cloned().unwrap_or_else(|| "no supported nodes found".into()));
         }
         let added = parsed.nodes.len();
-        let nodes = self.with(|s| {
-            if !s.subs.iter().any(Subscription::is_local_nodes) {
-                s.subs.push(Subscription {
-                    id: LOCAL_NODES_ID.into(),
-                    name: LOCAL_NODES_NAME.into(),
-                    auto_update: false,
-                    update_on_start: false,
-                    ..Default::default()
-                });
-            }
-            let list = s.nodes.entry(LOCAL_NODES_ID.into()).or_default();
-            list.extend(parsed.nodes);
-            list.clone()
-        });
-        self.save_local_nodes(&nodes)?;
+        let _writer = self.subscription_writer();
+        let mut nodes = self.nodes(LOCAL_NODES_ID);
+        nodes.extend(parsed.nodes);
+        self.save_local_nodes(nodes)?;
         Ok((added, parsed.skipped))
     }
 
-    /// Removes one node from the Local nodes group; the group goes with its last node.
     pub fn remove_local_node(self: &Arc<Self>, index: usize) -> Result<()> {
-        let nodes = self.with(|s| {
-            let list = s.nodes.get_mut(LOCAL_NODES_ID)?;
-            (index < list.len()).then(|| {
-                list.remove(index);
-                list.clone()
-            })
-        });
-        match nodes {
-            Some(nodes) if nodes.is_empty() => {
-                self.remove_subscription(LOCAL_NODES_ID);
-                Ok(())
-            }
-            Some(nodes) => self.save_local_nodes(&nodes),
-            None => Ok(()),
+        let _writer = self.subscription_writer();
+        let mut nodes = self.nodes(LOCAL_NODES_ID);
+        if index >= nodes.len() { return Ok(()); }
+        nodes.remove(index);
+        if nodes.is_empty() {
+            self.remove_subscriptions_locked(&[LOCAL_NODES_ID.to_owned()])?;
+        } else {
+            self.save_local_nodes(nodes)?;
         }
+        Ok(())
     }
 
-    fn save_local_nodes(self: &Arc<Self>, nodes: &[Node]) -> Result<()> {
-        self.store.save_nodes(LOCAL_NODES_ID, nodes)?;
-        self.with(|s| {
-            if let Some(sub) = s.subs.iter_mut().find(|x| x.is_local_nodes()) {
-                sub.node_count = nodes.len();
-                sub.last_update = Some(now_unix());
-            }
+    fn save_local_nodes(self: &Arc<Self>, nodes: Vec<Node>) -> Result<()> {
+        let mut sub = self.local_group().unwrap_or_else(|| Subscription {
+            id: LOCAL_NODES_ID.into(), name: LOCAL_NODES_NAME.into(),
+            auto_update: false, update_on_start: false, ..Default::default()
         });
-        self.save_subs();
+        sub.node_count = nodes.len();
+        sub.last_update = Some(now_unix());
+        self.commit_subscription(sub, Some((String::new(), nodes)))?;
         let this = self.clone();
         self.rt.spawn(async move { this.after_nodes_changed().await });
         Ok(())
@@ -1807,16 +1843,20 @@ impl Engine {
 
     /// Saves edits to an existing subscription.
     pub fn save_subscription(self: &Arc<Self>, sub: Subscription, local_content: Option<String>) -> Result<()> {
-        let _commit = self.subscription_commit.lock().unwrap();
+        let _commit = self.subscription_writer();
+        self.save_subscription_locked(sub, local_content)
+    }
+
+    fn save_subscription_locked(self: &Arc<Self>, sub: Subscription, local_content: Option<String>) -> Result<()> {
         let old = self.subscription(&sub.id).ok_or_else(|| anyhow!("subscription not found"))?;
         let mut sub = sub;
+        sub.cache_generation = old.cache_generation;
         sub.node_count = old.node_count;
         sub.last_update = old.last_update;
         sub.last_attempt = old.last_attempt;
         sub.last_error = old.last_error.clone();
         sub.info = old.info.clone();
         sub.web_page = old.web_page.clone();
-        let id = sub.id.clone();
         let mut refetch = sub.is_remote()
             && (old.url != sub.url || old.user_agent != sub.user_agent
                 || old.update_via != sub.update_via || old.last_update.is_none());
@@ -1824,7 +1864,7 @@ impl Engine {
         let content = match local_content {
             Some(content) => Some(content),
             None if refilter => {
-                let cached = self.store.read_raw(&id)?;
+                let cached = self.store.read_body(&old)?;
                 refetch = cached.is_none() && sub.is_remote();
                 cached
             }
@@ -1843,7 +1883,7 @@ impl Engine {
         self.commit_subscription(sub, content)?;
         self.wake_scheduler.notify_one();
         if refetch {
-            self.update_subscription(&id);
+            self.update_subscription(&old.id);
         } else if reload {
             let this = self.clone();
             self.rt.spawn(async move { this.after_nodes_changed().await });
@@ -1851,91 +1891,111 @@ impl Engine {
         Ok(())
     }
 
-    /// Publish in-memory nodes only once both the index and the cache have been saved.
-    fn commit_subscription(&self, sub: Subscription, content: Option<(String, Vec<Node>)>) -> Result<bool> {
-        let _save = self.list_save.lock().unwrap();
-        let changed = self.with(|s| -> Result<bool> {
-            let id = sub.id.clone();
-            let mut next = s.subs.clone();
-            if let Some(slot) = next.iter_mut().find(|entry| entry.id == id) {
-                *slot = sub;
-            } else {
-                let at = next.iter().position(Subscription::is_local_nodes).unwrap_or(next.len());
-                next.insert(at, sub);
+    /// All callers hold subscription_commit. Only the index rename publishes a generation.
+    fn commit_subscription(&self, mut sub: Subscription, content: Option<(String, Vec<Node>)>) -> Result<bool> {
+        let id = sub.id.clone();
+        let mut next = self.with(|s| s.subs.clone());
+        let old = next.iter().position(|x| x.id == id);
+        self.store.check_subscription(&sub)?;
+        let staged = if let Some((raw, nodes)) = &content {
+            let generation = self.store.stage_content(&sub, raw, nodes)?;
+            sub.cache_generation = Some(generation);
+            Some(generation)
+        } else { None };
+        let previous = if let Some(i) = old {
+            Some(std::mem::replace(&mut next[i], sub))
+        } else {
+            let at = next.iter().position(Subscription::is_local_nodes).unwrap_or(next.len());
+            next.insert(at, sub);
+            None
+        };
+        if let Err(error) = self.store.save_subscriptions(&next) {
+            if let Some(generation) = staged {
+                self.store.discard_generation(generation);
             }
-            self.store.save_subscriptions(&next)?;
-            let mut changed = false;
-            if let Some((raw, nodes)) = content {
-                if let Err(e) = self.store.save_content(&id, &raw, &nodes) {
-                    self.store.save_subscriptions(&s.subs)
-                        .with_context(|| format!("restore subscription index after {e:#}"))?;
-                    return Err(e);
-                }
-                changed = s.nodes.get(&id) != Some(&nodes);
-                s.nodes.insert(id, nodes);
-            }
+            return Err(error);
+        }
+        let content_changed = content.is_some();
+        let changed = self.with(|s| {
             s.subs = next;
-            Ok(changed)
-        })?;
+            s.retry_after.remove(&id);
+            content.is_some_and(|(_, nodes)| {
+                let changed = s.nodes.get(&id) != Some(&nodes);
+                s.nodes.insert(id, nodes);
+                changed
+            })
+        });
+        if let Some(old) = previous.filter(|_| content_changed) { self.store.retire(&old); }
         self.emit(Event::Subscriptions);
         Ok(changed)
     }
 
+    fn report_subscription_save(&self, result: Result<()>) {
+        if let Err(e) = result {
+            self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
+        }
+    }
+
     pub fn set_subscription_enabled(self: &Arc<Self>, id: &str, enabled: bool) {
+        let _writer = self.subscription_writer();
         if let Some(mut sub) = self.subscription(id) {
             sub.enabled = enabled;
-            if let Err(e) = self.save_subscription(sub, None) {
-                self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
-            }
+            self.report_subscription_save(self.save_subscription_locked(sub, None));
         }
     }
 
     pub fn remove_subscription(self: &Arc<Self>, id: &str) {
-        let _commit = self.subscription_commit.lock().unwrap();
-        self.with(|s| {
-            s.subs.retain(|x| x.id != id);
-            s.nodes.remove(id);
-        });
-        self.store.delete_nodes(id);
-        self.save_subs();
-        let this = self.clone();
-        self.rt.spawn(async move { this.after_nodes_changed().await });
+        self.remove_subscriptions(&[id.into()]);
     }
 
-    /// Removes several subscriptions with a single core reload.
     pub fn remove_subscriptions(self: &Arc<Self>, ids: &[String]) {
-        let _commit = self.subscription_commit.lock().unwrap();
+        let _writer = self.subscription_writer();
+        self.report_subscription_save(self.remove_subscriptions_locked(ids));
+    }
+
+    fn remove_subscriptions_locked(self: &Arc<Self>, ids: &[String]) -> Result<()> {
+        self.store.require_write(&self.store.paths.subs_file())?;
+        let (removed, kept): (Vec<_>, Vec<_>) = self.with(|s| s.subs.clone())
+            .into_iter().partition(|s| ids.contains(&s.id));
+        if removed.is_empty() { return Ok(()); }
+        for sub in &removed { self.store.check_subscription(sub)?; }
+        self.store.save_subscriptions(&kept)?;
         self.with(|s| {
-            s.subs.retain(|x| !ids.contains(&x.id));
-            for id in ids {
-                s.nodes.remove(id);
+            s.subs = kept;
+            for sub in &removed {
+                s.nodes.remove(&sub.id);
+                s.retry_after.remove(&sub.id);
             }
         });
-        for id in ids {
-            self.store.delete_nodes(id);
-        }
-        self.save_subs();
+        for sub in removed { self.store.retire(&sub); }
+        self.emit(Event::Subscriptions);
         let this = self.clone();
         self.rt.spawn(async move { this.after_nodes_changed().await });
+        Ok(())
     }
 
-    /// Enables or disables several subscriptions with a single core reload.
     pub fn set_subscriptions_enabled(self: &Arc<Self>, ids: &[String], enabled: bool) {
-        let _commit = self.subscription_commit.lock().unwrap();
-        let changed = self.with(|s| {
+        let _writer = self.subscription_writer();
+        let result = (|| -> Result<()> {
+            self.store.require_write(&self.store.paths.subs_file())?;
+            let mut next = self.with(|s| s.subs.clone());
             let mut changed = false;
-            for x in s.subs.iter_mut().filter(|x| ids.contains(&x.id) && x.enabled != enabled) {
-                x.enabled = enabled;
+            for sub in next.iter_mut().filter(|s| ids.contains(&s.id) && s.enabled != enabled) {
+                self.store.check_subscription(sub)?;
+                sub.enabled = enabled;
                 changed = true;
             }
-            changed
-        });
-        if changed {
-            self.save_subs();
-            self.wake_scheduler.notify_one();
-            let this = self.clone();
-            self.rt.spawn(async move { this.after_nodes_changed().await });
-        }
+            if changed {
+                self.store.save_subscriptions(&next)?;
+                self.with(|s| s.subs = next);
+                self.emit(Event::Subscriptions);
+                self.wake_scheduler.notify_one();
+                let this = self.clone();
+                self.rt.spawn(async move { this.after_nodes_changed().await });
+            }
+            Ok(())
+        })();
+        self.report_subscription_save(result);
     }
 
     /// Refreshes the given remote subscriptions together (one reload at the end).
@@ -1955,14 +2015,24 @@ impl Engine {
     }
 
     pub fn move_subscription(&self, id: &str, delta: isize) {
-        self.with(|s| {
-            if let Some(i) = s.subs.iter().position(|x| x.id == id) {
-                let j = (i as isize + delta).clamp(0, s.subs.len() as isize - 1) as usize;
-                let item = s.subs.remove(i);
-                s.subs.insert(j, item);
+        let _writer = self.subscription_writer();
+        let result = (|| -> Result<()> {
+            self.store.require_write(&self.store.paths.subs_file())?;
+            let mut next = self.with(|s| s.subs.clone());
+            if let Some(i) = next.iter().position(|s| s.id == id) {
+                self.store.check_subscription(&next[i])?;
+                let j = i.saturating_add_signed(delta).min(next.len() - 1);
+                if i != j {
+                    let item = next.remove(i);
+                    next.insert(j, item);
+                    self.store.save_subscriptions(&next)?;
+                    self.with(|s| s.subs = next);
+                    self.emit(Event::Subscriptions);
+                }
             }
-        });
-        self.save_subs();
+            Ok(())
+        })();
+        self.report_subscription_save(result);
     }
 
     async fn after_nodes_changed(self: &Arc<Self>) {
@@ -2061,8 +2131,14 @@ impl Engine {
                 self.emit(Event::Subscriptions);
                 return false;
             };
+            if let Err(e) = self.store.check_subscription(&sub) {
+                self.with(|s| { s.updating.remove(id); s.retry_after.insert(id.into(), now_unix() + 600); });
+                self.report_subscription_save(Err(e));
+                self.emit(Event::Subscriptions);
+                return false;
+            }
             let result = self.fetch_nodes(&sub).await;
-            let _commit = self.subscription_commit.lock().unwrap();
+            let _commit = self.subscription_writer();
             let current = self.subscription(id);
             if current.as_ref().is_none_or(|now| !same_subscription_request(now, &sub)) {
                 // A user edit may have requested a refresh while this ID was busy.
@@ -2131,13 +2207,13 @@ impl Engine {
             }
             Err(e) => {
                 let msg = crate::model::redact_urls(&format!("{e:#}")).into_owned();
-                self.with(|s| {
-                    if let Some(x) = s.subs.iter_mut().find(|x| x.id == id) {
-                        x.last_attempt = Some(now);
-                        x.last_error = Some(msg.clone());
-                    }
-                });
-                self.save_subs();
+                let mut failed = sub.clone();
+                failed.last_attempt = Some(now);
+                failed.last_error = Some(msg.clone());
+                if let Err(err) = self.commit_subscription(failed, None) {
+                    self.with(|s| s.retry_after.insert(id.into(), now + 600));
+                    self.report_subscription_save(Err(err));
+                }
                 self.log_app(LogLevel::Error, format!("update {name} failed: {msg}"));
                 self.notice(NoticeKind::Error, Msg::new("notice.sub_failed").arg(&name).arg(&msg));
                 false
@@ -2153,6 +2229,8 @@ impl Engine {
                 let mut next: Option<i64> = None;
                 for sub in &s.subs {
                     let Some(at) = sub.next_due() else { continue };
+                    if self.store.check_subscription(sub).is_err() { continue; }
+                    let at = at.max(s.retry_after.get(&sub.id).copied().unwrap_or_default());
                     if at <= now {
                         if !s.updating.contains(&sub.id) {
                             due.push(sub.id.clone());
@@ -2206,7 +2284,7 @@ impl Engine {
     }
 
     fn save_providers(&self) {
-        let _save = self.list_save.lock().unwrap();
+        let _save = crate::lock(&self.list_save);
         let providers = self.rule_providers();
         if let Err(e) = self.store.save_rule_providers(&providers) {
             self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
@@ -2232,7 +2310,7 @@ impl Engine {
         }
         let id = p.id.clone();
         let refetch = {
-            let _save = self.list_save.lock().unwrap();
+            let _save = crate::lock(&self.list_save);
             self.with(|s| -> Result<bool> {
                 let mut next = s.providers.clone();
                 let refetch = match next.iter_mut().find(|x| x.id == id) {
@@ -2372,7 +2450,7 @@ impl Engine {
     }
 
     fn save_custom_groups(&self) {
-        let _save = self.list_save.lock().unwrap();
+        let _save = crate::lock(&self.list_save);
         let groups = self.custom_rule_groups();
         if let Err(e) = self.store.save_custom_rule_groups(&groups) {
             self.notice(NoticeKind::Error, Msg::new("notice.save_failed").arg(format!("{e:#}")));
@@ -3093,13 +3171,12 @@ impl Engine {
                     async move {
                         let d = if port == 0 || !this.status().is_running() {
                             None
-                        } else {
-                            let lease = this.probe_pool.acquire().await;
+                        } else if let Some(lease) = this.probe_pool.acquire().await {
                             match this.api().select(&lease.tag(), &tag).await {
                                 Ok(()) => speed::latency(&lease.proxy_url(port)).await,
                                 Err(_) => None,
                             }
-                        };
+                        } else { None };
                         this.with(|s| {
                             s.real_testing.remove(&tag);
                             s.real_delays.insert(tag.clone(), d);
@@ -3217,7 +3294,7 @@ impl Engine {
         if port == 0 || !self.status().is_running() {
             return speed::SpeedResult::default();
         }
-        let lease = self.probe_pool.acquire().await;
+        let Some(lease) = self.probe_pool.acquire().await else { return speed::SpeedResult::default() };
         if self.api().select(&lease.tag(), tag).await.is_err() {
             return speed::SpeedResult::default();
         }
@@ -3229,7 +3306,7 @@ impl Engine {
         if port == 0 || !self.status().is_running() || self.speed_cancel.load(Ordering::Relaxed) {
             return speed::SpeedResult::default();
         }
-        let lease = self.probe_pool.acquire().await;
+        let Some(lease) = self.probe_pool.acquire().await else { return speed::SpeedResult::default() };
         if self.speed_cancel.load(Ordering::Relaxed) || self.api().select(&lease.tag(), tag).await.is_err() {
             return speed::SpeedResult::default();
         }
@@ -3688,7 +3765,7 @@ impl Engine {
                             if !this.status().is_running() {
                                 return;
                             }
-                            let lease = this.probe_pool.acquire().await;
+                            let Some(lease) = this.probe_pool.acquire().await else { return };
                             if api.select(&lease.tag(), &tag).await.is_err() {
                                 return;
                             }
@@ -3759,7 +3836,7 @@ impl Engine {
             self.emit(Event::RuleProviders);
             let now = now_unix();
             let result = self.fetch_provider(&p).await.and_then(|conv| {
-                let _save = self.list_save.lock().unwrap();
+                let _save = crate::lock(&self.list_save);
                 self.with(|s| -> Result<()> {
                     let mut next = s.providers.clone();
                     let x = next.iter_mut().find(|x| x.id == id).context("rule provider removed")?;
@@ -4135,7 +4212,7 @@ impl Engine {
                 let installed = self.paths().default_core_path();
                 self.start_with_core(&mut slot, Some((&installed, version))).await?;
             }
-            let _commit = self.settings_commit.lock().unwrap();
+            let _commit = crate::lock(&self.settings_commit);
             let mut settings = self.settings();
             anyhow::ensure!(settings.core_path == old_path, "core selection changed during installation");
             if !old_path.is_empty() {
@@ -4171,7 +4248,7 @@ impl Engine {
 
     fn restore_core_selection(&self, previous: &str) -> Result<()> {
         if previous.is_empty() { return Ok(()); }
-        let _commit = self.settings_commit.lock().unwrap();
+        let _commit = crate::lock(&self.settings_commit);
         let mut settings = self.settings();
         if settings.core_path.is_empty() {
             settings.core_path = previous.into();
@@ -4321,6 +4398,8 @@ mod tests {
         assert!(!engine.finish_subscription_update(&sub, Ok((fetched, nodes)), false));
         sub.name = "edited".into();
         assert!(engine.save_subscription(sub, None).is_err());
+        std::fs::remove_dir(&index).unwrap();
+        std::fs::rename(index.with_extension("backup"), &index).unwrap();
         assert_eq!(engine.store.load_raw(&id).as_deref(), Some(old));
         assert_eq!(engine.nodes(&id)[0].name, "previous");
 
@@ -4476,3 +4555,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod persistence_tests;

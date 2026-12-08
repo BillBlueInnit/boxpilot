@@ -31,13 +31,13 @@ impl log::Log for FileLogger {
         if cfg!(debug_assertions) {
             eprint!("{line}");
         }
-        if let Some(f) = self.file.lock().unwrap().as_mut() {
+        if let Some(f) = self.file.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let _ = f.write_all(line.as_bytes());
         }
     }
 
     fn flush(&self) {
-        if let Some(f) = self.file.lock().unwrap().as_mut() {
+        if let Some(f) = self.file.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let _ = f.flush();
         }
     }
