@@ -32,6 +32,35 @@ pub fn btn(id: impl Into<ElementId>) -> Button {
     Button::new(id).line_height(rems(1.0))
 }
 
+/// All BoxPilot hints use the same opaque surface, including on translucent windows.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Shared tooltip style is applied here"
+)]
+pub fn text_hint(
+    label: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::AnyView {
+    gpui_kit::component::tooltip::Tooltip::new(label.into())
+        .shadow_none()
+        .bg(cx.theme().popover)
+        .build(window, cx)
+}
+
+pub fn hinted_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    configure: impl FnOnce(Button) -> Button,
+) -> impl IntoElement {
+    let id = id.into();
+    div()
+        .id(id.clone())
+        .flex_none()
+        .child(configure(btn(id)).accessibility_label(label))
+        .tooltip(move |window, cx| text_hint(label, window, cx))
+}
+
 /// Removes `gpui-component`'s hardcoded `min_w(8 rem)` so popup menus hug
 /// their actual content with symmetrical left/right padding and no trailing
 /// blank void on the right.
@@ -767,9 +796,7 @@ impl RenderOnce for Toggle {
             .cursor_pointer()
             .child(framed)
             .when_some(tooltip, |s, text| {
-                s.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
-                })
+                s.tooltip(move |window, cx| text_hint(text.clone(), window, cx))
             })
     }
 }
@@ -979,9 +1006,7 @@ pub fn metric_chip(
         .text_color(color)
         .cursor_pointer()
         .hover(|d| d.bg(t.muted))
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-        })
+        .tooltip(move |window, cx| text_hint(tip, window, cx))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             on_test(window, cx);
@@ -1026,8 +1051,6 @@ pub fn country_badge(c: &Country, id: SharedString, cx: &App) -> impl IntoElemen
         .font_family(t.mono_font_family.clone())
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.muted_foreground)
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-        })
+        .tooltip(move |window, cx| text_hint(tip.clone(), window, cx))
         .child(c.code.clone())
 }

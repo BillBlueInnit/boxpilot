@@ -210,74 +210,86 @@ impl SubscriptionsPage {
                                         }),
                                 )
                                 .when(remote, |d| {
-                                    d.child(
-                                        btn(SharedString::from(format!("copy-{idx}")))
-                                            .ghost()
+                                    d.child(hinted_button(
+                                        SharedString::from(format!("copy-{idx}")),
+                                        t!("tip.copy_url"),
+                                        |b| {
+                                            b.ghost().small().icon(IconName::Copy).on_click(
+                                                move |_, window, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(url.clone()),
+                                                    );
+                                                    super::toast::info(
+                                                        t!("subs.url_copied"),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )
+                                        },
+                                    ))
+                                    .child(hinted_button(
+                                        SharedString::from(format!("upd-{idx}")),
+                                        t!("tip.update_now"),
+                                        |b| {
+                                            b.ghost()
+                                                .small()
+                                                .icon(IconName::RefreshCw)
+                                                .loading(updating)
+                                                .on_click(move |_, _, _| {
+                                                    e_update.update_subscription(&id2)
+                                                })
+                                        },
+                                    ))
+                                })
+                                .child(hinted_button(
+                                    SharedString::from(format!("links-{idx}")),
+                                    t!("tip.copy_links"),
+                                    |b| {
+                                        b.ghost()
                                             .small()
-                                            .icon(IconName::Copy)
-                                            .tooltip(t!("tip.copy_url"))
+                                            .icon(extra_icon(Lucide::Share2))
+                                            .disabled(sub.node_count == 0)
                                             .on_click(move |_, window, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    url.clone(),
-                                                ));
-                                                super::toast::info(
-                                                    t!("subs.url_copied"),
+                                                let nodes = e_links.nodes(&id4);
+                                                super::local_nodes::copy_links(&nodes, window, cx);
+                                            })
+                                    },
+                                ))
+                                .child(hinted_button(
+                                    SharedString::from(format!("edit-{idx}")),
+                                    t!("tip.edit"),
+                                    |b| {
+                                        b.ghost().small().icon(extra_icon(Lucide::Pencil)).on_click(
+                                            move |_, window, cx| {
+                                                open_editor(
+                                                    Some(edit_sub.clone()),
+                                                    None,
+                                                    window,
+                                                    cx,
+                                                )
+                                            },
+                                        )
+                                    },
+                                ))
+                                .child(hinted_button(
+                                    SharedString::from(format!("del-{idx}")),
+                                    t!("tip.delete"),
+                                    |b| {
+                                        b.ghost().small().icon(extra_icon(Lucide::Trash)).on_click(
+                                            move |_, window, cx| {
+                                                let (engine, id) = (e_delete.clone(), id3.clone());
+                                                confirm_delete(
+                                                    t!("subs.delete_title"),
+                                                    t!("subs.delete_body", name_for_delete),
+                                                    move |_| engine.remove_subscription(&id),
                                                     window,
                                                     cx,
                                                 );
-                                            }),
-                                    )
-                                    .child(
-                                        btn(SharedString::from(format!("upd-{idx}")))
-                                            .ghost()
-                                            .small()
-                                            .icon(IconName::RefreshCw)
-                                            .tooltip(t!("tip.update_now"))
-                                            .loading(updating)
-                                            .on_click(move |_, _, _| {
-                                                e_update.update_subscription(&id2)
-                                            }),
-                                    )
-                                })
-                                .child(
-                                    btn(SharedString::from(format!("links-{idx}")))
-                                        .ghost()
-                                        .small()
-                                        .icon(extra_icon(Lucide::Share2))
-                                        .tooltip(t!("tip.copy_links"))
-                                        .disabled(sub.node_count == 0)
-                                        .on_click(move |_, window, cx| {
-                                            let nodes = e_links.nodes(&id4);
-                                            super::local_nodes::copy_links(&nodes, window, cx);
-                                        }),
-                                )
-                                .child(
-                                    btn(SharedString::from(format!("edit-{idx}")))
-                                        .ghost()
-                                        .small()
-                                        .icon(extra_icon(Lucide::Pencil))
-                                        .tooltip(t!("tip.edit"))
-                                        .on_click(move |_, window, cx| {
-                                            open_editor(Some(edit_sub.clone()), None, window, cx)
-                                        }),
-                                )
-                                .child(
-                                    btn(SharedString::from(format!("del-{idx}")))
-                                        .ghost()
-                                        .small()
-                                        .icon(extra_icon(Lucide::Trash))
-                                        .tooltip(t!("tip.delete"))
-                                        .on_click(move |_, window, cx| {
-                                            let (engine, id) = (e_delete.clone(), id3.clone());
-                                            confirm_delete(
-                                                t!("subs.delete_title"),
-                                                t!("subs.delete_body", name_for_delete),
-                                                move |_| engine.remove_subscription(&id),
-                                                window,
-                                                cx,
-                                            );
-                                        }),
-                                ),
+                                            },
+                                        )
+                                    },
+                                )),
                         )
                     }),
             )
@@ -455,32 +467,32 @@ impl Render for SubscriptionsPage {
                         });
                     })
                     .into_any_element(),
-                btn("paste-sub")
-                    .small()
-                    .icon(extra_icon(Lucide::ClipboardPaste))
-                    .label(t!("btn.paste"))
-                    .tooltip(t!("tip.paste"))
-                    .on_click(|_, window, cx| {
-                        let text = cx
-                            .read_from_clipboard()
-                            .and_then(|c| c.text())
-                            .unwrap_or_default();
-                        let text = text.trim().to_string();
-                        let node_links = super::local_nodes::is_node_links(&text);
-                        let url = !text.contains('\n')
-                            && (text.starts_with("http://") || text.starts_with("https://"));
-                        // A lone http(s) link with a #name is an HTTP proxy, not a subscription.
-                        if url && !(node_links && text.contains('#')) {
-                            open_editor(None, Some(Prefill::Url(text)), window, cx);
-                        } else if node_links {
-                            super::local_nodes::open_add_node(Some(text), window, cx);
-                        } else if !text.is_empty() {
-                            open_editor(None, Some(Prefill::Content(text)), window, cx);
-                        } else {
-                            super::toast::info(t!("subs.clipboard_empty"), window, cx);
-                        }
-                    })
-                    .into_any_element(),
+                hinted_button("paste-sub", t!("tip.paste"), |b| {
+                    b.small()
+                        .icon(extra_icon(Lucide::ClipboardPaste))
+                        .label(t!("btn.paste"))
+                        .on_click(|_, window, cx| {
+                            let text = cx
+                                .read_from_clipboard()
+                                .and_then(|c| c.text())
+                                .unwrap_or_default();
+                            let text = text.trim().to_string();
+                            let node_links = super::local_nodes::is_node_links(&text);
+                            let url = !text.contains('\n')
+                                && (text.starts_with("http://") || text.starts_with("https://"));
+                            // A lone http(s) link with a #name is an HTTP proxy, not a subscription.
+                            if url && !(node_links && text.contains('#')) {
+                                open_editor(None, Some(Prefill::Url(text)), window, cx);
+                            } else if node_links {
+                                super::local_nodes::open_add_node(Some(text), window, cx);
+                            } else if !text.is_empty() {
+                                open_editor(None, Some(Prefill::Content(text)), window, cx);
+                            } else {
+                                super::toast::info(t!("subs.clipboard_empty"), window, cx);
+                            }
+                        })
+                })
+                .into_any_element(),
                 btn("update-all")
                     .small()
                     .icon(IconName::RefreshCw)

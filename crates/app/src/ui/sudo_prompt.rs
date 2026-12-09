@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use super::widgets::btn;
+use super::widgets::{btn, hinted_button};
 use boxpilot_core::model::Settings;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::DialogFooter;
@@ -144,19 +144,16 @@ impl Render for SudoPrompt {
                                     .font_family(t.mono_font_family.clone())
                                     .child(hint.clone()),
                             )
-                            .child(
-                                btn("sudo-copy")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Copy)
-                                    .tooltip(t!("btn.copy_command"))
-                                    .on_click(move |_, window, cx| {
+                            .child(hinted_button("sudo-copy", t!("btn.copy_command"), |b| {
+                                b.ghost().small().icon(IconName::Copy).on_click(
+                                    move |_, window, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             hint.clone(),
                                         ));
                                         super::toast::success(t!("btn.copy_command"), window, cx);
-                                    }),
-                            ),
+                                    },
+                                )
+                            })),
                     ),
             )
     }

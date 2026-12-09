@@ -1151,9 +1151,7 @@ fn accent_swatches(
                     gpui_kit::transparent_black()
                 })
                 .cursor_pointer()
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
-                })
+                .tooltip(move |window, cx| text_hint(label, window, cx))
                 .on_click(move |_, _, _| e.update_settings(|s| s.accent = a))
                 .child(
                     div()

@@ -138,15 +138,13 @@ impl DashboardPage {
                 // Restart without a disconnect/connect round trip (applies a stuck core or new files).
                 h_flex()
                     .gap_2()
-                    .child(
-                        btn("hero-restart")
-                            .large()
+                    .child(hinted_button("hero-restart", t!("tip.restart_core"), |b| {
+                        b.large()
                             .outline()
                             .icon(IconName::RefreshCw)
-                            .tooltip(t!("tip.restart_core"))
                             .disabled(status.is_busy())
-                            .on_click(move |_, _, _| engine_restart.restart()),
-                    )
+                            .on_click(move |_, _, _| engine_restart.restart())
+                    }))
                     .child(b)
                     .into_any_element()
             } else {

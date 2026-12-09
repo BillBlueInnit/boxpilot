@@ -251,10 +251,7 @@ impl ProxiesPage {
                                         .group_hover("node-card", |s| s.opacity(1.))
                                         .hover(|d| d.bg(t.muted).text_color(t.foreground))
                                         .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(t!(
-                                                "tip.share"
-                                            ))
-                                            .build(window, cx)
+                                            text_hint(t!("tip.share"), window, cx)
                                         })
                                         .on_click(move |_, window, cx| {
                                             cx.stop_propagation();
@@ -370,9 +367,7 @@ fn pick_line(
                 .id(SharedString::from(format!("{id}-hint")))
                 .flex_none()
                 .child(IconName::Info)
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx)
-                }),
+                .tooltip(move |window, cx| text_hint(hint, window, cx)),
         )
         .child("·")
         .child(
@@ -508,27 +503,27 @@ impl Render for ProxiesPage {
                     cx,
                 ))
                 .into_any_element(),
-            btn("test-latency")
-                .small()
-                .icon(extra_icon(Lucide::Zap))
-                .label(t!("btn.test_latency"))
-                .tooltip(t!("tip.url_latency"))
-                .loading(testing)
-                .disabled(testable.is_empty())
-                .on_click(move |_, _, _| e.test_delays(testable.clone()))
-                .into_any_element(),
-            btn("real-latency")
-                .small()
-                .icon(extra_icon(Lucide::Activity))
-                .label(t!("btn.real_latency"))
-                .tooltip(t!("tip.real_latency"))
-                .loading(real_testing)
-                .disabled(speed_targets.is_empty())
-                .on_click({
-                    let targets = speed_targets.clone();
-                    move |_, _, _| e_real.test_real_latency(targets.clone())
-                })
-                .into_any_element(),
+            hinted_button("test-latency", t!("tip.url_latency"), |b| {
+                b.small()
+                    .icon(extra_icon(Lucide::Zap))
+                    .label(t!("btn.test_latency"))
+                    .loading(testing)
+                    .disabled(testable.is_empty())
+                    .on_click(move |_, _, _| e.test_delays(testable.clone()))
+            })
+            .into_any_element(),
+            hinted_button("real-latency", t!("tip.real_latency"), |b| {
+                b.small()
+                    .icon(extra_icon(Lucide::Activity))
+                    .label(t!("btn.real_latency"))
+                    .loading(real_testing)
+                    .disabled(speed_targets.is_empty())
+                    .on_click({
+                        let targets = speed_targets.clone();
+                        move |_, _, _| e_real.test_real_latency(targets.clone())
+                    })
+            })
+            .into_any_element(),
             if speed_testing {
                 let e_stop = engine.clone();
                 btn("speed-stop")
@@ -539,14 +534,14 @@ impl Render for ProxiesPage {
                     .on_click(move |_, _, _| e_stop.cancel_speed_test())
                     .into_any_element()
             } else {
-                btn("speed-test")
-                    .small()
-                    .icon(extra_icon(Lucide::Gauge))
-                    .label(t!("btn.speed_test"))
-                    .tooltip(t!("tip.speed_test"))
-                    .disabled(speed_targets.is_empty())
-                    .on_click(move |_, _, _| e_speed.speed_test(speed_targets.clone()))
-                    .into_any_element()
+                hinted_button("speed-test", t!("tip.speed_test"), |b| {
+                    b.small()
+                        .icon(extra_icon(Lucide::Gauge))
+                        .label(t!("btn.speed_test"))
+                        .disabled(speed_targets.is_empty())
+                        .on_click(move |_, _, _| e_speed.speed_test(speed_targets.clone()))
+                })
+                .into_any_element()
             },
         ];
 

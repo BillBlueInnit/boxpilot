@@ -80,11 +80,15 @@ pub fn card_view(cx: &App) -> Option<impl IntoElement> {
             .items_center()
             .py_1p5()
             .when(i > 0, |d| d.border_t_1().border_color(hairline(cx)))
-            .child(div().w(dp(84.)).flex_none().child(pill(
-                node.protocol.to_uppercase(),
-                t.muted_foreground,
-                t.muted,
-            )))
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(dp(84.))
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.muted_foreground)
+                    .child(node.protocol.to_uppercase()),
+            )
             .child(
                 div()
                     .flex_1()
@@ -102,33 +106,36 @@ pub fn card_view(cx: &App) -> Option<impl IntoElement> {
                     .truncate()
                     .child(format!("{}:{}", node.server, node.port)),
             )
-            .child(
-                btn(SharedString::from(format!("local-share-{i}")))
-                    .ghost()
-                    .small()
-                    .icon(extra_icon(Lucide::Share2))
-                    .tooltip(t!("tip.share"))
-                    .on_click(move |_, window, cx| copy_link(share_link(&shared), window, cx)),
-            )
-            .child(
-                btn(SharedString::from(format!("local-del-{i}")))
-                    .ghost()
-                    .small()
-                    .icon(extra_icon(Lucide::Trash))
-                    .tooltip(t!("tip.delete"))
-                    .on_click(move |_, window, cx| {
-                        let engine = e_del.clone();
-                        confirm_delete(
-                            t!("local.delete_title"),
-                            t!("local.delete_body", name),
-                            move |_| {
-                                let _ = engine.remove_local_node(i);
-                            },
-                            window,
-                            cx,
-                        );
-                    }),
-            )
+            .child(hinted_button(
+                SharedString::from(format!("local-share-{i}")),
+                t!("tip.share"),
+                |b| {
+                    b.ghost()
+                        .small()
+                        .icon(extra_icon(Lucide::Share2))
+                        .on_click(move |_, window, cx| copy_link(share_link(&shared), window, cx))
+                },
+            ))
+            .child(hinted_button(
+                SharedString::from(format!("local-del-{i}")),
+                t!("tip.delete"),
+                |b| {
+                    b.ghost().small().icon(extra_icon(Lucide::Trash)).on_click(
+                        move |_, window, cx| {
+                            let engine = e_del.clone();
+                            confirm_delete(
+                                t!("local.delete_title"),
+                                t!("local.delete_body", name),
+                                move |_| {
+                                    let _ = engine.remove_local_node(i);
+                                },
+                                window,
+                                cx,
+                            );
+                        },
+                    )
+                },
+            ))
     });
     Some(
         card(cx)
@@ -182,22 +189,22 @@ pub fn card_view(cx: &App) -> Option<impl IntoElement> {
                                         e_toggle.set_subscription_enabled(&id, *v)
                                     }),
                             )
-                            .child(
-                                btn("local-share-all")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Copy)
-                                    .tooltip(t!("tip.copy_links"))
-                                    .on_click(move |_, window, cx| copy_links(&all, window, cx)),
-                            )
-                            .child(
-                                btn("local-add")
-                                    .ghost()
+                            .child(hinted_button(
+                                "local-share-all",
+                                t!("tip.copy_links"),
+                                |b| {
+                                    b.ghost()
+                                        .small()
+                                        .icon(IconName::Copy)
+                                        .on_click(move |_, window, cx| copy_links(&all, window, cx))
+                                },
+                            ))
+                            .child(hinted_button("local-add", t!("btn.add_node"), |b| {
+                                b.ghost()
                                     .small()
                                     .icon(IconName::Plus)
-                                    .tooltip(t!("btn.add_node"))
-                                    .on_click(|_, window, cx| open_add_node(None, window, cx)),
-                            ),
+                                    .on_click(|_, window, cx| open_add_node(None, window, cx))
+                            })),
                     ),
             )
             .child(

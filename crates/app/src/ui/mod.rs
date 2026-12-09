@@ -687,9 +687,8 @@ impl MainView {
                 .gap_2p5()
                 .items_center()
                 .when(compact, |d| {
-                    d.justify_center().tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(title).build(window, cx)
-                    })
+                    d.justify_center()
+                        .tooltip(move |window, cx| text_hint(title, window, cx))
                 })
                 .rounded(t.radius)
                 .cursor_pointer()

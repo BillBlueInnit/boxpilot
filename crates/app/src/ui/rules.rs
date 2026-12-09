@@ -49,6 +49,13 @@ struct DraggedRule {
 
 struct DragRulePreview(DraggedRule);
 
+#[derive(Clone, Copy, PartialEq)]
+enum RuleLocation {
+    NoGroups,
+    Ungrouped,
+    Grouped,
+}
+
 impl Render for DragRulePreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
@@ -425,17 +432,21 @@ impl RulesPage {
                         },
                         cx,
                     ))
-                    .child(
-                        btn("edit-custom-file")
-                            .ghost()
-                            .small()
-                            .icon(extra_icon(Lucide::FilePen))
-                            .tooltip(t!("tip.edit_custom_file"))
-                            .on_click(move |_, window, cx| match file_engine.custom_rules_file() {
-                                Ok(path) => crate::platform::open_in_text_editor(&path),
-                                Err(e) => super::toast::error(format!("{e:#}"), window, cx),
-                            }),
-                    ),
+                    .child(hinted_button(
+                        "edit-custom-file",
+                        t!("tip.edit_custom_file"),
+                        |b| {
+                            b.ghost()
+                                .small()
+                                .icon(extra_icon(Lucide::FilePen))
+                                .on_click(move |_, window, cx| {
+                                    match file_engine.custom_rules_file() {
+                                        Ok(path) => crate::platform::open_in_text_editor(&path),
+                                        Err(e) => super::toast::error(format!("{e:#}"), window, cx),
+                                    }
+                                })
+                        },
+                    )),
             );
 
         if self.custom_mode == CustomViewMode::Text {
@@ -653,7 +664,14 @@ impl RulesPage {
                     .iter()
                     .enumerate()
                     .map(|(idx, r)| {
-                        let row = self.custom_rule_row(r, idx, total, &targets, false, cx);
+                        let row = self.custom_rule_row(
+                            r,
+                            idx,
+                            total,
+                            &targets,
+                            RuleLocation::NoGroups,
+                            cx,
+                        );
                         v_flex()
                             .when(idx > 0, |d| d.child(divider(cx)))
                             .child(row)
@@ -668,8 +686,14 @@ impl RulesPage {
                     .iter()
                     .enumerate()
                     .map(|(idx, r)| {
-                        let row =
-                            self.custom_rule_row(r, idx, ungrouped_total, &targets, false, cx);
+                        let row = self.custom_rule_row(
+                            r,
+                            idx,
+                            ungrouped_total,
+                            &targets,
+                            RuleLocation::Ungrouped,
+                            cx,
+                        );
                         v_flex()
                             .when(idx > 0, |d| d.child(divider(cx)))
                             .child(row)
@@ -875,7 +899,14 @@ impl RulesPage {
                 .iter()
                 .enumerate()
                 .map(|(idx, r)| {
-                    let row = self.custom_rule_row(r, idx, member_count, targets, true, cx);
+                    let row = self.custom_rule_row(
+                        r,
+                        idx,
+                        member_count,
+                        targets,
+                        RuleLocation::Grouped,
+                        cx,
+                    );
                     v_flex()
                         .when(idx > 0, |d| d.child(divider(cx)))
                         .child(row)
@@ -922,28 +953,28 @@ impl RulesPage {
                             .child(
                                 v_flex()
                                     .flex_none()
-                                    .child(
-                                        btn(("cg-up", gidx))
-                                            .ghost()
+                                    .child(hinted_button(("cg-up", gidx), t!("tip.move_up"), |b| {
+                                        b.ghost()
                                             .xsmall()
                                             .icon(IconName::ChevronUp)
-                                            .tooltip(t!("tip.move_up"))
                                             .disabled(gidx == 0)
                                             .on_click(move |_, _, _| {
                                                 e_up.move_custom_rule_group(&id_up, -1)
-                                            }),
-                                    )
-                                    .child(
-                                        btn(("cg-dn", gidx))
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::ChevronDown)
-                                            .tooltip(t!("tip.move_down"))
-                                            .disabled(gidx + 1 == gtotal)
-                                            .on_click(move |_, _, _| {
-                                                e_dn.move_custom_rule_group(&id_dn, 1)
-                                            }),
-                                    ),
+                                            })
+                                    }))
+                                    .child(hinted_button(
+                                        ("cg-dn", gidx),
+                                        t!("tip.move_down"),
+                                        |b| {
+                                            b.ghost()
+                                                .xsmall()
+                                                .icon(IconName::ChevronDown)
+                                                .disabled(gidx + 1 == gtotal)
+                                                .on_click(move |_, _, _| {
+                                                    e_dn.move_custom_rule_group(&id_dn, 1)
+                                                })
+                                        },
+                                    )),
                             )
                             .child(
                                 btn(("cg-fold", gidx))
@@ -1026,23 +1057,24 @@ impl RulesPage {
                                         e_en.set_custom_rule_group_enabled(&id_en, *v)
                                     }),
                             )
-                            .child(
-                                btn(("cg-edit", gidx))
-                                    .ghost()
-                                    .small()
-                                    .icon(extra_icon(Lucide::Pencil))
-                                    .tooltip(t!("rules.rename_group"))
-                                    .on_click(move |_, window, cx| {
-                                        open_custom_group_editor(Some(g_rename.clone()), window, cx)
-                                    }),
-                            )
-                            .child(
-                                btn(("cg-del", gidx))
-                                    .ghost()
-                                    .small()
-                                    .icon(extra_icon(Lucide::Trash))
-                                    .tooltip(t!("tip.delete"))
-                                    .on_click(move |_, window, cx| {
+                            .child(hinted_button(
+                                ("cg-edit", gidx),
+                                t!("rules.rename_group"),
+                                |b| {
+                                    b.ghost().small().icon(extra_icon(Lucide::Pencil)).on_click(
+                                        move |_, window, cx| {
+                                            open_custom_group_editor(
+                                                Some(g_rename.clone()),
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    )
+                                },
+                            ))
+                            .child(hinted_button(("cg-del", gidx), t!("tip.delete"), |b| {
+                                b.ghost().small().icon(extra_icon(Lucide::Trash)).on_click(
+                                    move |_, window, cx| {
                                         let (engine, id) = (e_del.clone(), id_del.clone());
                                         confirm_delete(
                                             t!("rules.delete_group_title"),
@@ -1051,8 +1083,9 @@ impl RulesPage {
                                             window,
                                             cx,
                                         );
-                                    }),
-                            ),
+                                    },
+                                )
+                            })),
                     ),
             )
             .when(!collapsed, |d| {
@@ -1080,7 +1113,7 @@ impl RulesPage {
         idx: usize,
         total: usize,
         targets: &[String],
-        in_group: bool,
+        location: RuleLocation,
         cx: &App,
     ) -> gpui_kit::AnyElement {
         let engine = self.state.read(cx).engine.clone();
@@ -1163,56 +1196,51 @@ impl RulesPage {
             .px_1()
             .gap_1()
             .rounded(t.radius)
-            .cursor_grab()
             .hover(|d| d.bg(t.list_hover))
-            .on_drag(drag_payload, |d, _, _, cx| {
-                cx.new(|_| DragRulePreview(d.clone()))
-            })
             .when(!r.enabled, |d| d.opacity(0.55))
             .child(
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(
-                        h_flex()
-                            .id(("cr-grip", line))
-                            .flex_none()
-                            .px_1()
-                            .py_1()
-                            .gap(dp(2.5))
-                            .items_center()
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(t!("rules.drag_hint"))
-                                    .build(window, cx)
-                            })
-                            .child(grip_col())
-                            .child(grip_col()),
-                    )
+                    .when(location != RuleLocation::NoGroups, |row| {
+                        row.child(
+                            h_flex()
+                                .id(("cr-grip", line))
+                                .cursor_grab()
+                                .on_drag(drag_payload, |d, _, _, cx| {
+                                    cx.new(|_| DragRulePreview(d.clone()))
+                                })
+                                .flex_none()
+                                .px_1()
+                                .py_1()
+                                .gap(dp(2.5))
+                                .items_center()
+                                .tooltip(|window, cx| text_hint(t!("rules.drag_hint"), window, cx))
+                                .child(grip_col())
+                                .child(grip_col()),
+                        )
+                    })
                     .child(
                         v_flex()
                             .flex_none()
-                            .child(
-                                btn(("cr-up", line))
-                                    .ghost()
+                            .child(hinted_button(("cr-up", line), t!("tip.move_up"), |b| {
+                                b.ghost()
                                     .xsmall()
                                     .icon(IconName::ChevronUp)
-                                    .tooltip(t!("tip.move_up"))
                                     .disabled(idx == 0)
                                     .on_click(move |_, _, _| {
                                         let _ = e_up.move_custom_rule(line, -1);
-                                    }),
-                            )
-                            .child(
-                                btn(("cr-dn", line))
-                                    .ghost()
+                                    })
+                            }))
+                            .child(hinted_button(("cr-dn", line), t!("tip.move_down"), |b| {
+                                b.ghost()
                                     .xsmall()
                                     .icon(IconName::ChevronDown)
-                                    .tooltip(t!("tip.move_down"))
                                     .disabled(idx + 1 == total)
                                     .on_click(move |_, _, _| {
                                         let _ = e_dn.move_custom_rule(line, 1);
-                                    }),
-                            ),
+                                    })
+                            })),
                     )
                     .child(pill(kind_text, t.muted_foreground, t.muted))
                     .child(
@@ -1225,7 +1253,7 @@ impl RulesPage {
                             .truncate()
                             .child(r.value.clone()),
                     )
-                    .when(!in_group && r.kind.is_some(), |d| {
+                    .when(location != RuleLocation::Grouped && r.kind.is_some(), |d| {
                         let row_targets = row_targets.clone();
                         d.child(choice_right(
                             SharedString::from(format!("cr-tgt-{line}")),
@@ -1256,26 +1284,20 @@ impl RulesPage {
                                 let _ = e_en.set_custom_rule_enabled(line, *v);
                             }),
                     )
-                    .child(
-                        btn(("cr-edit", line))
-                            .ghost()
-                            .small()
-                            .icon(extra_icon(Lucide::Pencil))
-                            .tooltip(t!("tip.edit"))
-                            .on_click(move |_, window, cx| {
+                    .child(hinted_button(("cr-edit", line), t!("tip.edit"), |b| {
+                        b.ghost().small().icon(extra_icon(Lucide::Pencil)).on_click(
+                            move |_, window, cx| {
                                 open_custom_rule_editor(rule_clone.clone(), window, cx)
-                            }),
-                    )
-                    .child(
-                        btn(("cr-del", line))
-                            .ghost()
-                            .small()
-                            .icon(extra_icon(Lucide::Trash))
-                            .tooltip(t!("tip.delete"))
-                            .on_click(move |_, _, _| {
+                            },
+                        )
+                    }))
+                    .child(hinted_button(("cr-del", line), t!("tip.delete"), |b| {
+                        b.ghost().small().icon(extra_icon(Lucide::Trash)).on_click(
+                            move |_, _, _| {
                                 let _ = e_del.remove_custom_rule(line);
-                            }),
-                    ),
+                            },
+                        )
+                    })),
             )
             .when_some(r.error.clone(), |d, err| {
                 d.child(
@@ -1441,24 +1463,20 @@ impl RulesPage {
                         d.child(
                             v_flex()
                                 .flex_none()
-                                .child(
-                                    btn(("up", idx))
-                                        .ghost()
+                                .child(hinted_button(("up", idx), t!("tip.move_up"), |b| {
+                                    b.ghost()
                                         .xsmall()
                                         .icon(IconName::ChevronUp)
-                                        .tooltip(t!("tip.move_up"))
                                         .disabled(idx == 0)
-                                        .on_click(move |_, _, _| e1.move_rule_provider(&id1, -1)),
-                                )
-                                .child(
-                                    btn(("down", idx))
-                                        .ghost()
+                                        .on_click(move |_, _, _| e1.move_rule_provider(&id1, -1))
+                                }))
+                                .child(hinted_button(("down", idx), t!("tip.move_down"), |b| {
+                                    b.ghost()
                                         .xsmall()
                                         .icon(IconName::ChevronDown)
-                                        .tooltip(t!("tip.move_down"))
                                         .disabled(idx + 1 == total)
-                                        .on_click(move |_, _, _| e2.move_rule_provider(&id2, 1)),
-                                ),
+                                        .on_click(move |_, _, _| e2.move_rule_provider(&id2, 1))
+                                })),
                         )
                     })
                     .child(
@@ -1552,62 +1570,57 @@ impl RulesPage {
                                             e3.set_rule_provider_enabled(&id3, *v)
                                         }),
                                 )
-                                .child(
-                                    btn(("rp-upd", idx))
-                                        .ghost()
+                                .child(hinted_button(("rp-upd", idx), t!("tip.update_now"), |b| {
+                                    b.ghost()
                                         .small()
                                         .icon(IconName::RefreshCw)
-                                        .tooltip(t!("tip.update_now"))
                                         .loading(updating)
-                                        .on_click(move |_, _, _| e4.update_rule_provider(&id4)),
-                                )
-                                .child(
-                                    btn(("rp-file", idx))
-                                        .ghost()
-                                        .small()
-                                        .icon(extra_icon(Lucide::FilePen))
-                                        .tooltip(if text_file.is_some() {
-                                            t!("tip.edit_file")
-                                        } else {
-                                            t!("tip.edit_file_binary")
-                                        })
-                                        .disabled(text_file.is_none())
-                                        .on_click(move |_, window, cx| {
-                                            let Some((path, local)) =
-                                                e_file.rule_provider_text_file(&id_file)
-                                            else {
-                                                return;
-                                            };
-                                            crate::platform::open_in_text_editor(&path);
-                                            e_file.watch_rule_provider_edits(&id_file, path, local);
-                                            super::toast::info(
-                                                if local {
-                                                    t!("rules.edit_local")
-                                                } else {
-                                                    t!("rules.edit_cached")
-                                                },
-                                                window,
-                                                cx,
-                                            );
-                                        }),
-                                )
-                                .child(
-                                    btn(("rp-edit", idx))
-                                        .ghost()
-                                        .small()
-                                        .icon(extra_icon(Lucide::Pencil))
-                                        .tooltip(t!("tip.edit"))
-                                        .on_click(move |_, window, cx| {
+                                        .on_click(move |_, _, _| e4.update_rule_provider(&id4))
+                                }))
+                                .child(hinted_button(
+                                    ("rp-file", idx),
+                                    if text_file.is_some() {
+                                        t!("tip.edit_file")
+                                    } else {
+                                        t!("tip.edit_file_binary")
+                                    },
+                                    |b| {
+                                        b.ghost()
+                                            .small()
+                                            .icon(extra_icon(Lucide::FilePen))
+                                            .disabled(text_file.is_none())
+                                            .on_click(move |_, window, cx| {
+                                                let Some((path, local)) =
+                                                    e_file.rule_provider_text_file(&id_file)
+                                                else {
+                                                    return;
+                                                };
+                                                crate::platform::open_in_text_editor(&path);
+                                                e_file.watch_rule_provider_edits(
+                                                    &id_file, path, local,
+                                                );
+                                                super::toast::info(
+                                                    if local {
+                                                        t!("rules.edit_local")
+                                                    } else {
+                                                        t!("rules.edit_cached")
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                    },
+                                ))
+                                .child(hinted_button(("rp-edit", idx), t!("tip.edit"), |b| {
+                                    b.ghost().small().icon(extra_icon(Lucide::Pencil)).on_click(
+                                        move |_, window, cx| {
                                             open_rule_editor(Some(edit.clone()), window, cx)
-                                        }),
-                                )
-                                .child(
-                                    btn(("rp-del", idx))
-                                        .ghost()
-                                        .small()
-                                        .icon(extra_icon(Lucide::Trash))
-                                        .tooltip(t!("tip.delete"))
-                                        .on_click(move |_, window, cx| {
+                                        },
+                                    )
+                                }))
+                                .child(hinted_button(("rp-del", idx), t!("tip.delete"), |b| {
+                                    b.ghost().small().icon(extra_icon(Lucide::Trash)).on_click(
+                                        move |_, window, cx| {
                                             let (engine, id) = (e5.clone(), id5.clone());
                                             confirm_delete(
                                                 t!("rules.delete_title"),
@@ -1616,8 +1629,9 @@ impl RulesPage {
                                                 window,
                                                 cx,
                                             );
-                                        }),
-                                ),
+                                        },
+                                    )
+                                })),
                         )
                     }),
             )
@@ -1849,30 +1863,34 @@ impl Render for RulesPage {
                                                 e_off.set_rule_providers_enabled(&ids_off, false)
                                             }),
                                     )
-                                    .child(
-                                        btn("rules-update-all")
-                                            .ghost()
-                                            .small()
-                                            .icon(IconName::RefreshCw)
-                                            .tooltip(t!("btn.update_all"))
-                                            .loading(any_updating)
-                                            .on_click(move |_, _, _| {
-                                                e_all.update_all_rule_providers()
-                                            }),
-                                    )
-                                    .child(
-                                        btn("select-rules")
-                                            .ghost()
-                                            .small()
-                                            .icon(extra_icon(Lucide::ListChecks))
-                                            .tooltip(t!("btn.select"))
-                                            .on_click(move |_, _, cx| {
-                                                let _ = this_sel.update(cx, |page, cx| {
-                                                    page.sel.active = true;
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    )
+                                    .child(hinted_button(
+                                        "rules-update-all",
+                                        t!("btn.update_all"),
+                                        |b| {
+                                            b.ghost()
+                                                .small()
+                                                .icon(IconName::RefreshCw)
+                                                .loading(any_updating)
+                                                .on_click(move |_, _, _| {
+                                                    e_all.update_all_rule_providers()
+                                                })
+                                        },
+                                    ))
+                                    .child(hinted_button(
+                                        "select-rules",
+                                        t!("btn.select"),
+                                        |b| {
+                                            b.ghost()
+                                                .small()
+                                                .icon(extra_icon(Lucide::ListChecks))
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = this_sel.update(cx, |page, cx| {
+                                                        page.sel.active = true;
+                                                        cx.notify();
+                                                    });
+                                                })
+                                        },
+                                    ))
                                 }),
                         )
                     }),

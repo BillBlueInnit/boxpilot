@@ -1,3 +1,5 @@
 disallowed-methods = [
     { path = "gpui_component::button::Button::new", reason = "Use ui::widgets::btn(id) for consistent label alignment at every scale." },
+    { path = "gpui_component::button::Button::tooltip", reason = "Use widgets::hinted_button for a shadow-free hint." },
+    { path = "gpui_component::tooltip::Tooltip::new", reason = "Use widgets::text_hint for a shadow-free hint." },
 ]

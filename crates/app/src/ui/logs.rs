@@ -145,41 +145,43 @@ impl Render for LogsPage {
                 })
                 .into_any_element(),
             // Stopping also freezes the list, which makes long output readable.
-            btn("record")
-                .small()
-                .icon(extra_icon(if recording {
-                    Lucide::CircleStop
-                } else {
-                    Lucide::CirclePlay
-                }))
-                .label(if recording {
-                    t!("btn.record_stop")
-                } else {
-                    t!("btn.record_start")
-                })
-                .tooltip(t!("tip.record"))
-                .on_click(move |_, _, _| e_rec.update_settings(move |s| s.record_logs = !recording))
-                .into_any_element(),
-            btn("clear-logs")
-                .small()
-                .ghost()
-                .icon(extra_icon(Lucide::Trash))
-                .tooltip(t!("tip.clear"))
-                .on_click(move |_, _, cx| {
-                    engine.clear_logs();
-                    let _ = this4.update(cx, |s, cx| {
-                        s.built_for.0 = u64::MAX;
-                        cx.notify();
-                    });
-                })
-                .into_any_element(),
-            btn("open-logs")
-                .small()
-                .ghost()
-                .icon(extra_icon(Lucide::FolderOpen))
-                .tooltip(t!("tip.open_folder"))
-                .on_click(move |_, _, _| crate::platform::open_path(&data_dir))
-                .into_any_element(),
+            hinted_button("record", t!("tip.record"), |b| {
+                b.small()
+                    .icon(extra_icon(if recording {
+                        Lucide::CircleStop
+                    } else {
+                        Lucide::CirclePlay
+                    }))
+                    .label(if recording {
+                        t!("btn.record_stop")
+                    } else {
+                        t!("btn.record_start")
+                    })
+                    .on_click(move |_, _, _| {
+                        e_rec.update_settings(move |s| s.record_logs = !recording)
+                    })
+            })
+            .into_any_element(),
+            hinted_button("clear-logs", t!("tip.clear"), |b| {
+                b.small()
+                    .ghost()
+                    .icon(extra_icon(Lucide::Trash))
+                    .on_click(move |_, _, cx| {
+                        engine.clear_logs();
+                        let _ = this4.update(cx, |s, cx| {
+                            s.built_for.0 = u64::MAX;
+                            cx.notify();
+                        });
+                    })
+            })
+            .into_any_element(),
+            hinted_button("open-logs", t!("tip.open_folder"), |b| {
+                b.small()
+                    .ghost()
+                    .icon(extra_icon(Lucide::FolderOpen))
+                    .on_click(move |_, _, _| crate::platform::open_path(&data_dir))
+            })
+            .into_any_element(),
         ];
 
         let lines = self.lines.clone();
@@ -290,19 +292,17 @@ impl Render for LogsPage {
                                 .label(t!("btn.copy"))
                                 .on_click(move |_, window, cx| copy_line(&copy, window, cx)),
                         )
-                        .child(
-                            btn("log-close")
-                                .ghost()
+                        .child(hinted_button("log-close", t!("btn.close"), |b| {
+                            b.ghost()
                                 .xsmall()
                                 .icon(IconName::Close)
-                                .tooltip(t!("btn.close"))
                                 .on_click(move |_, _, cx| {
                                     let _ = this_close.update(cx, |s, cx| {
                                         s.selected = None;
                                         cx.notify();
                                     });
-                                }),
-                        ),
+                                })
+                        })),
                 )
                 .child(
                     div()
