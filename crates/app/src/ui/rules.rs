@@ -96,6 +96,7 @@ pub struct RulesPage {
     custom_text: Entity<TextareaState>,
     /// The custom rules last synced into the text editor.
     custom_seen: String,
+    parsed_rules: Vec<CustomRule>,
     // Rule-sets bulk selection
     sel: Selection,
     // Advanced collapsible section
@@ -184,6 +185,7 @@ impl RulesPage {
             collapsed_groups: HashSet::new(),
             custom_text,
             custom_seen: s.custom_rules.clone(),
+            parsed_rules: boxpilot_core::rules::parse_custom_rule_list(&s.custom_rules),
             sel: Selection::default(),
             advanced_open: false,
             geosite,
@@ -254,15 +256,10 @@ impl RulesPage {
     }
 
     /// Available routing targets for custom rules: Proxy, Direct, Reject + groups.
-    fn custom_targets(&self, cx: &App) -> Vec<String> {
-        let engine = self.state.read(cx).engine.clone();
-        collect_targets(&engine)
-    }
-
-    fn render_profiles(&self, window: &Window, cx: &App) -> Div {
+    fn render_profiles(&self, providers: &[RuleProvider], window: &Window, cx: &App) -> Div {
         let engine = self.state.read(cx).engine.clone();
         let active = engine.active_rule_profile();
-        let providers = engine.rule_providers();
+        let has_presets = providers.iter().any(|p| p.preset.is_some());
         let t = cx.theme();
         let cols =
             super::layout::grid_columns(super::layout::metrics(window).content - 32.0, 210.0, 10.0)
@@ -276,7 +273,6 @@ impl RulesPage {
                 let title = profile_title(profile);
                 let desc = profile_desc(profile);
                 let e = engine.clone();
-                let has_presets = providers.iter().any(|p| p.preset.is_some());
                 let border = if is_active { t.primary } else { hairline(cx) };
                 // Avoid stacking a second translucent fill inside the outer `card(cx)`
                 // (GPUI's DirectX blend turns nested translucent layers flat opaque grey).
@@ -357,7 +353,12 @@ impl RulesPage {
             .child(div().grid().grid_cols(cols).gap_2p5().children(cards))
     }
 
-    fn render_custom_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_custom_section(
+        &mut self,
+        group_names: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         sync_placeholder(
             &self.quick_value,
             quick_placeholder(self.quick_kind),
@@ -365,11 +366,11 @@ impl RulesPage {
             cx,
         );
         let engine = self.state.read(cx).engine.clone();
-        let rules = engine.custom_rules_parsed();
+        let rules = &self.parsed_rules;
         let custom_groups = engine.custom_rule_groups();
         let t = cx.theme();
         let this = cx.entity().downgrade();
-        let targets = self.custom_targets(cx);
+        let targets = collect_targets(&engine, group_names);
         if !targets
             .iter()
             .any(|x| x.eq_ignore_ascii_case(&self.quick_target))
@@ -777,6 +778,7 @@ impl RulesPage {
                             g,
                             gidx,
                             group_total,
+                            group_names,
                             &members,
                             &targets,
                             this.clone(),
@@ -799,6 +801,7 @@ impl RulesPage {
         g: &CustomRuleGroup,
         gidx: usize,
         gtotal: usize,
+        group_names: &[String],
         members: &[&CustomRule],
         targets: &[String],
         this: WeakEntity<Self>,
@@ -816,18 +819,8 @@ impl RulesPage {
         if g.can_own_group() {
             target_values.push(OWN_SENTINEL.into());
         }
-        for pg in engine.groups() {
-            let is_self = engine
-                .custom_rule_group_for_tag(&pg.name)
-                .is_some_and(|cg| cg.id == g.id);
-            if !is_self
-                && pg.name != boxpilot_core::config::TAG_PROXY
-                && pg.name != boxpilot_core::config::TAG_AUTO
-                && !target_values.contains(&pg.name)
-            {
-                target_values.push(pg.name.clone());
-            }
-        }
+        let own_tag = engine.custom_rule_group_tag_for(&g.id);
+        append_group_targets(&mut target_values, group_names, own_tag.as_deref());
         if !own_active
             && !target_values
                 .iter()
@@ -881,11 +874,7 @@ impl RulesPage {
         } else {
             "proxy".to_string()
         };
-        let group_tag = own_active.then(|| {
-            engine
-                .custom_rule_group_tag_for(&g.id)
-                .unwrap_or_else(|| g.name.clone())
-        });
+        let group_tag = own_active.then(|| own_tag.unwrap_or_else(|| g.name.clone()));
         let state_jump = self.state.clone();
         let g_rename = g.clone();
         let g_name_del = g.name.clone();
@@ -1316,6 +1305,7 @@ impl RulesPage {
     fn provider_row(
         &self,
         p: &RuleProvider,
+        group_names: &[String],
         idx: usize,
         total: usize,
         this: WeakEntity<Self>,
@@ -1356,16 +1346,8 @@ impl RulesPage {
         if p.can_own_group() {
             target_values.push(OWN_SENTINEL.into());
         }
-        for g in engine.groups() {
-            let is_self = engine.rule_group(&g.name).is_some_and(|rp| rp.id == p.id);
-            if !is_self
-                && g.name != boxpilot_core::config::TAG_PROXY
-                && g.name != boxpilot_core::config::TAG_AUTO
-                && !target_values.contains(&g.name)
-            {
-                target_values.push(g.name.clone());
-            }
-        }
+        let own_tag = engine.rule_group_tag_for(&p.id);
+        append_group_targets(&mut target_values, group_names, own_tag.as_deref());
         if !own_active
             && !target_values
                 .iter()
@@ -1423,11 +1405,7 @@ impl RulesPage {
         let text_file = engine.rule_provider_text_file(&p.id);
         let edit = p.clone();
         let name_del = display_name.clone();
-        let group_tag = own_active.then(|| {
-            engine
-                .rule_group_tag_for(&p.id)
-                .unwrap_or_else(|| p.name.clone())
-        });
+        let group_tag = own_active.then(|| own_tag.unwrap_or_else(|| p.name.clone()));
         let state_jump = self.state.clone();
 
         v_flex()
@@ -1712,6 +1690,7 @@ impl Render for RulesPage {
         let engine = self.state.read(cx).engine.clone();
         let s = engine.settings();
         if self.custom_seen != s.custom_rules {
+            self.parsed_rules = boxpilot_core::rules::parse_custom_rule_list(&s.custom_rules);
             self.custom_seen = s.custom_rules.clone();
             let text = s.custom_rules.clone();
             self.custom_text
@@ -1720,6 +1699,7 @@ impl Render for RulesPage {
 
         let providers = engine.rule_providers();
         let t = cx.theme();
+        let group_names = engine.proxy_group_names();
         let any_updating = providers.iter().any(|p| engine.is_updating(&p.id));
         let order: Vec<String> = providers.iter().map(|p| p.id.clone()).collect();
         self.sel.retain(&order);
@@ -1914,7 +1894,7 @@ impl Render for RulesPage {
             .children(providers.iter().enumerate().map(|(i, p)| {
                 v_flex()
                     .when(i > 0, |d| d.child(divider(cx)))
-                    .child(self.provider_row(p, i, providers.len(), this.clone(), cx))
+                    .child(self.provider_row(p, &group_names, i, providers.len(), this.clone(), cx))
             }));
 
         // Section ③: Default fallback
@@ -2026,8 +2006,8 @@ impl Render for RulesPage {
                     ))
             });
 
-        let profiles_card = self.render_profiles(window, cx);
-        let custom_card = self.render_custom_section(window, cx);
+        let profiles_card = self.render_profiles(&providers, window, cx);
+        let custom_card = self.render_custom_section(&group_names, window, cx);
 
         page(
             t!("nav.rules"),
@@ -2582,7 +2562,7 @@ impl CustomRuleEditor {
     fn new(rule: CustomRule, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let engine = AppState::engine(cx);
         let kind = rule.kind.unwrap_or(CustomRuleKind::DomainSuffix);
-        let mut targets = collect_targets(&engine);
+        let mut targets = collect_targets(&engine, &engine.proxy_group_names());
         if !rule.target.is_empty() && !targets.iter().any(|x| x.eq_ignore_ascii_case(&rule.target))
         {
             targets.push(rule.target.clone());
@@ -2792,7 +2772,7 @@ impl RuleEditor {
     fn new(original: Option<RuleProvider>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let engine = AppState::engine(cx);
         let base = original.clone().unwrap_or_default();
-        let mut targets = collect_targets(&engine);
+        let mut targets = collect_targets(&engine, &engine.proxy_group_names());
         if !targets.iter().any(|t| t.eq_ignore_ascii_case(&base.target)) {
             targets.push(base.target.clone());
         }
@@ -3129,20 +3109,25 @@ fn open_acl_import(window: &mut Window, cx: &mut App) {
 
 // ------------------------------------------------ helpers & labels
 
-fn collect_targets(engine: &boxpilot_core::Engine) -> Vec<String> {
+fn append_group_targets(targets: &mut Vec<String>, names: &[String], own: Option<&str>) {
+    for name in names {
+        if Some(name.as_str()) != own
+            && name != boxpilot_core::config::TAG_PROXY
+            && name != boxpilot_core::config::TAG_AUTO
+            && !targets.contains(name)
+        {
+            targets.push(name.clone());
+        }
+    }
+}
+
+fn collect_targets(engine: &boxpilot_core::Engine, group_names: &[String]) -> Vec<String> {
     let mut targets = vec![
         "proxy".to_string(),
         "direct".to_string(),
         "reject".to_string(),
     ];
-    for g in engine.groups() {
-        if g.name != boxpilot_core::config::TAG_PROXY
-            && g.name != boxpilot_core::config::TAG_AUTO
-            && !targets.contains(&g.name)
-        {
-            targets.push(g.name.clone());
-        }
-    }
+    append_group_targets(&mut targets, group_names, None);
     // Include own-group custom rule groups & rule-set names even while core is stopped.
     for g in engine.custom_rule_groups() {
         if g.enabled
@@ -3165,6 +3150,19 @@ fn collect_targets(engine: &boxpilot_core::Engine) -> Vec<String> {
         }
     }
     targets
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    #[test]
+    fn routing_menu_keeps_group_order_and_excludes_its_own_selector() {
+        let names = ["Proxy", "Auto", "Work", "This group", "Personal", "Work"].map(String::from);
+        let mut targets = vec!["direct".into()];
+        append_group_targets(&mut targets, &names, Some("This group"));
+        assert_eq!(targets, ["direct", "Work", "Personal"]);
+    }
 }
 
 fn target_colors(target: &str, cx: &App) -> (gpui_kit::Hsla, gpui_kit::Hsla) {

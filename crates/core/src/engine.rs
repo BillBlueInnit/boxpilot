@@ -757,6 +757,11 @@ impl Engine {
         self.with(|s| s.logs.clear());
     }
 
+    /// Selector names for routing menus, without cloning the nodes in each group.
+    pub fn proxy_group_names(&self) -> Vec<String> {
+        self.with(|s| s.groups.iter().map(|g| g.name.clone()).collect())
+    }
+
     pub fn groups(&self) -> Vec<ProxyGroup> {
         self.with(|s| s.groups.clone())
     }

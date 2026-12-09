@@ -61,6 +61,7 @@ pub struct AppState {
     pub session_down: u64,
     /// Bumped whenever new log lines arrive.
     pub log_rev: u64,
+    last_rules_refresh: std::time::Instant,
     pub window: Option<AnyWindowHandle>,
     pub tray: Option<TrayHandle>,
     pub language: Language,
@@ -100,6 +101,7 @@ impl AppState {
             session_up: 0,
             session_down: 0,
             log_rev: 0,
+            last_rules_refresh: std::time::Instant::now(),
             window: None,
             tray: None,
             language,
@@ -138,6 +140,7 @@ impl AppState {
     }
 
     pub fn handle_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        let refresh = should_refresh(self.page, &events, self.last_rules_refresh.elapsed());
         let mut notices = Vec::new();
         let mut tray_dirty = false;
         for e in events {
@@ -155,6 +158,13 @@ impl AppState {
                 Event::Status | Event::Settings => tray_dirty = true,
                 _ => {}
             }
+        }
+        // Accumulate every traffic sample and log revision even when Rules is idle.
+        if !refresh {
+            return;
+        }
+        if self.page == Page::Rules {
+            self.last_rules_refresh = std::time::Instant::now();
         }
         let language = self.engine.settings().language;
         if language != self.language {
@@ -210,6 +220,44 @@ impl AppState {
                 s.tun_enabled,
                 &tooltip,
             );
+        }
+    }
+}
+
+fn should_refresh(page: Page, events: &[Event], elapsed: std::time::Duration) -> bool {
+    page != Page::Rules
+        || elapsed.as_secs() >= 60
+        || events
+            .iter()
+            .any(|e| !matches!(e, Event::Traffic(_) | Event::Log))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn rules_coalesce_telemetry_but_refresh_data_and_relative_times() {
+        let telemetry = [Event::Traffic(Traffic::default()), Event::Log];
+        assert!(!should_refresh(Page::Rules, &telemetry, Duration::ZERO));
+        assert!(should_refresh(
+            Page::Rules,
+            &telemetry,
+            Duration::from_secs(60)
+        ));
+        assert!(should_refresh(Page::Dashboard, &telemetry, Duration::ZERO));
+        for data in [
+            Event::RuleProviders,
+            Event::Settings,
+            Event::Proxies,
+            Event::Status,
+        ] {
+            assert!(should_refresh(
+                Page::Rules,
+                &[Event::Log, data],
+                Duration::ZERO
+            ));
         }
     }
 }

@@ -130,6 +130,8 @@ jobs:
 
       - name: UI starts (Windows, macOS)
         if: runner.os != 'Linux'
+        env:
+          BOXPILOT_SMOKE_PAGE: rules
         shell: bash
         run: |
           mkdir -p target/release/data
@@ -138,6 +140,8 @@ jobs:
 
       - name: UI starts (Linux, X11 under Xvfb)
         if: runner.os == 'Linux'
+        env:
+          BOXPILOT_SMOKE_PAGE: rules
         run: |
           mkdir -p target/release/data
           echo '{"auto_start_core":false,"mixed_port":27890,"clash_api_port":29090,"update_mode":"off"}' > target/release/data/settings.json
