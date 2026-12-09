@@ -143,9 +143,6 @@ Linux x64 — the names the in-app updater looks for — plus a `.dmg` for macOS
 
 ## Layout
 
-See [Architecture](ARCHITECTURE.md) for engine ownership and recovery, and
-[Contributing](CONTRIBUTING.md) for local checks and UI conventions.
-
 | Path | What it does |
 | --- | --- |
 | `crates/core` | No UI. Converter (`convert/`), config generator (`config.rs`), engine with the process lifecycle, scheduler and updates (`engine.rs`), Clash API client, core downloader and Windows integration (`sys.rs`). |
