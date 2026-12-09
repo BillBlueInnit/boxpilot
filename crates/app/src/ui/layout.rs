@@ -11,10 +11,11 @@
 //! * Layout: breakpoints on the window width (in `dp`) collapse the sidebar to
 //!   icons, tighten spacing and drop table columns as space runs out.
 
+#[cfg(windows)]
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use boxpilot_core::model::{Language, SavedWindow, Settings, UiFont};
 use gpui_kit::component::Theme;
@@ -139,27 +140,10 @@ pub fn apply_scale(settings: &Settings, cx: &mut App) -> bool {
     scale_changed || font_changed
 }
 
-/// Bundled Google Sans variable font (SIL Open Font License 1.1, `assets/fonts/OFL.txt`).
-const GOOGLE_SANS_TTF: &[u8] = include_bytes!("../../assets/fonts/GoogleSans.ttf");
-static GOOGLE_SANS_LOADED: AtomicBool = AtomicBool::new(false);
 static DEFAULT_UI_FONT: OnceLock<SharedString> = OnceLock::new();
 
-/// Registers bundled open-source fonts before the first window opens.
-pub fn register_bundled_fonts(cx: &mut App) {
-    let _ = DEFAULT_UI_FONT.get_or_init(|| Theme::global(cx).font_family.clone());
-    if GOOGLE_SANS_LOADED.load(Ordering::Relaxed) {
-        return;
-    }
-    match cx
-        .text_system()
-        .add_fonts(vec![Cow::Borrowed(GOOGLE_SANS_TTF)])
-    {
-        Ok(()) => {
-            GOOGLE_SANS_LOADED.store(true, Ordering::Relaxed);
-            log::info!("registered bundled Google Sans font");
-        }
-        Err(e) => log::warn!("could not register bundled Google Sans font: {e:#}"),
-    }
+pub fn remember_system_font(cx: &App) {
+    DEFAULT_UI_FONT.get_or_init(|| Theme::global(cx).font_family.clone());
 }
 
 fn installed_fonts(cx: &App) -> &'static HashSet<String> {
@@ -255,7 +239,7 @@ fn normalized_noto_cjk(family: &str, cx: &mut App) -> Option<SharedString> {
 
 /// Normalizes an SFNT (`ttf`/`otf`) font's vertical metrics (`hhea`, `OS/2`
 /// `sTypo*` and `usWin*`, `USE_TYPO_METRICS`) to the same optical baseline as
-/// `Microsoft YaHei UI` and bundled `Google Sans` (`0.968 / -0.241 em`, midpoint
+/// `Microsoft YaHei UI` (`0.968 / -0.241 em`, midpoint
 /// `0.3635 em`) and aliases `old_family` → `new_family` in-place (must be same
 /// ASCII byte length) so DirectWrite picks up the normalized copy cleanly.
 #[cfg(any(windows, test))]
@@ -439,13 +423,6 @@ pub fn resolve_ui_font(ui_font: UiFont, lang: Language, cx: &mut App) -> SharedS
 
     match ui_font {
         UiFont::System => system_ui(),
-        UiFont::GoogleSans => {
-            if GOOGLE_SANS_LOADED.load(Ordering::Relaxed) {
-                "Google Sans".into()
-            } else {
-                system_ui()
-            }
-        }
         UiFont::SourceHanSans => match pick_source_han_sans(lang, cx) {
             #[cfg(windows)]
             Some(name) => normalized_noto_cjk(name, cx).unwrap_or_else(|| SharedString::from(name)),
@@ -488,7 +465,7 @@ pub fn font_fallbacks(lang: Language, cx: &App) -> Option<FontFallbacks> {
             other => other,
         };
         // Prefer Microsoft YaHei UI / JhengHei UI first because their balanced
-        // OS/2 typo metrics (0.968 / 0.241 em) align identically with Google Sans
+        // OS/2 typo metrics (0.968 / 0.241 em) match the normalized UI metrics
         // and icons inside buttons; Windows 11's NotoSansSC-VF has winAscent=1.16 em
         // which shifts fallback CJK text ~2.5 px downward.
         let list: &[&str] = match resolved {
@@ -664,29 +641,32 @@ mod tests {
 
     #[test]
     fn sfnt_normalizer_unifies_vertical_metrics_and_aliases_family() {
-        let mut copy = GOOGLE_SANS_TTF.to_vec();
-        assert!(normalize_sfnt_for_ui(
-            &mut copy,
-            "Google Sans",
-            "BoxPilot UI"
-        ));
-        // Verify GoogleSans.ttf itself already carries the unified 968/-241 metrics.
-        let num = u16::from_be_bytes([GOOGLE_SANS_TTF[4], GOOGLE_SANS_TTF[5]]) as usize;
-        for i in 0..num {
-            let rec = 12 + i * 16;
-            let off = u32::from_be_bytes([
-                GOOGLE_SANS_TTF[rec + 8],
-                GOOGLE_SANS_TTF[rec + 9],
-                GOOGLE_SANS_TTF[rec + 10],
-                GOOGLE_SANS_TTF[rec + 11],
-            ]) as usize;
-            if &GOOGLE_SANS_TTF[rec..rec + 4] == b"OS/2" {
-                let w_asc =
-                    u16::from_be_bytes([GOOGLE_SANS_TTF[off + 74], GOOGLE_SANS_TTF[off + 75]]);
-                let w_desc =
-                    u16::from_be_bytes([GOOGLE_SANS_TTF[off + 76], GOOGLE_SANS_TTF[off + 77]]);
-                assert_eq!((w_asc, w_desc), (968, 241));
-            }
+        // Minimal SFNT fixture with only the four tables the normalizer touches.
+        let mut data = vec![0u8; 76];
+        data[..4].copy_from_slice(b"OTTO");
+        data[4..6].copy_from_slice(&4u16.to_be_bytes());
+        let mut starts = Vec::new();
+        for (i, (tag, len)) in [(b"head", 20), (b"hhea", 12), (b"OS/2", 80), (b"name", 24)]
+            .into_iter()
+            .enumerate()
+        {
+            let record = 12 + i * 16;
+            let off = data.len();
+            starts.push(off);
+            data[record..record + 4].copy_from_slice(tag);
+            data[record + 8..record + 12].copy_from_slice(&(off as u32).to_be_bytes());
+            data[record + 12..record + 16].copy_from_slice(&(len as u32).to_be_bytes());
+            data.resize(off + len, 0);
         }
+        data[starts[0] + 18..starts[0] + 20].copy_from_slice(&1000u16.to_be_bytes());
+        let name = starts[3];
+        for (offset, value) in [(2, 1u16), (4, 18), (6, 1), (12, 1), (14, 6)] {
+            data[name + offset..name + offset + 2].copy_from_slice(&value.to_be_bytes());
+        }
+        data[name + 18..name + 24].copy_from_slice(b"Source");
+        assert!(normalize_sfnt_for_ui(&mut data, "Source", "Target"));
+        assert_eq!(&data[name + 18..name + 24], b"Target");
+        assert_eq!(&data[starts[2] + 74..starts[2] + 76], &968u16.to_be_bytes());
+        assert_eq!(&data[starts[2] + 76..starts[2] + 78], &241u16.to_be_bytes());
     }
 }

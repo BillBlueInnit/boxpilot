@@ -39,7 +39,7 @@ use layout::dp;
 use widgets::*;
 
 pub fn init(cx: &mut App) {
-    layout::register_bundled_fonts(cx);
+    layout::remember_system_font(cx);
 }
 
 pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
@@ -79,7 +79,9 @@ pub fn platform_mica_supported() -> bool {
 
 /// Whether the window is translucent (Windows 11 22H2+ and enabled).
 pub fn mica_active(settings: &Settings) -> bool {
-    settings.mica && crate::platform::mica_supported()
+    settings.mica
+        && (!cfg!(windows) || layout::transparency_tier_for(settings.transparency) != 0)
+        && crate::platform::mica_supported()
 }
 
 fn backdrop(settings: &Settings) -> WindowBackgroundAppearance {

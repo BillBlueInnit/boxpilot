@@ -238,12 +238,17 @@ impl SettingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         let settings = state.read(cx).engine.settings();
-        let mut subs = vec![
-            cx.observe_in(&state, window, |this: &mut Self, _, window, cx| {
+        let mut subs = vec![cx.subscribe_in(
+            &state,
+            window,
+            |this: &mut Self, _, changed: &crate::state::Page, window, cx| {
+                if *changed != crate::state::Page::Settings {
+                    return;
+                }
                 this.sync_inputs(window, cx);
                 cx.notify();
-            }),
-        ];
+            },
+        )];
         let mut fields = Vec::new();
         for f in FIELDS {
             let (get, set, placeholder) = spec(f);
@@ -630,7 +635,6 @@ impl SettingsPage {
         let font_label = |f: UiFont| -> SharedString {
             SharedString::from(match f {
                 UiFont::System => t!("font.system"),
-                UiFont::GoogleSans => t!("font.google_sans"),
                 UiFont::SourceHanSans => t!("font.source_han_sans"),
             })
         };

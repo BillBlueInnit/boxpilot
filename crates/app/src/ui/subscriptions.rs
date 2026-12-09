@@ -31,7 +31,11 @@ pub struct SubscriptionsPage {
 impl SubscriptionsPage {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        let _sub = cx.observe(&state, |_, _, cx| cx.notify());
+        let _sub = cx.subscribe(&state, |_, _, changed: &crate::state::Page, cx| {
+            if *changed == crate::state::Page::Subscriptions {
+                cx.notify();
+            }
+        });
         Self {
             state,
             sel: Selection::default(),

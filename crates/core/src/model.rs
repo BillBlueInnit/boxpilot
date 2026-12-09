@@ -181,15 +181,14 @@ impl Backdrop {
 pub enum UiFont {
     /// Follow the operating system's native UI typeface (Segoe UI Variable / SF Pro / system sans).
     #[default]
+    #[serde(alias = "google_sans")]
     System,
-    /// Bundled open-source Google Sans (SIL OFL) for Latin & numerals, with crisp CJK fallback.
-    GoogleSans,
     /// Source Han Sans / Noto Sans SC (思源黑体) for unified CJK + Latin typography.
     SourceHanSans,
 }
 
 impl UiFont {
-    pub const ALL: [UiFont; 3] = [Self::System, Self::GoogleSans, Self::SourceHanSans];
+    pub const ALL: [UiFont; 2] = [Self::System, Self::SourceHanSans];
 }
 
 /// How the Auto group picks its node.
@@ -339,7 +338,7 @@ pub struct Settings {
     pub backdrop: Backdrop,
     /// How much of the backdrop shows through pages and cards, in percent.
     pub transparency: u32,
-    /// Primary UI typeface (System / Google Sans / Source Han Sans).
+    /// Primary UI typeface (System / Source Han Sans).
     pub ui_font: UiFont,
     pub gpu: GpuPreference,
     pub update_mode: UpdateMode,

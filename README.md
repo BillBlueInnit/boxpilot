@@ -85,7 +85,7 @@ The step-by-step guide is in [docs/usage.md](docs/usage.md). Data lives in the f
   live); run as administrator (login start through a highest-privilege scheduled task, so no UAC
   prompt); tray icon with mode/system-proxy/TUN toggles, close to tray, single instance, launch at
   login (optionally minimized), live traffic chart, connections view with resizable columns, log viewer,
-  light/dark themes, theme colour, selectable UI font (**System**, bundled **Google Sans**, or installed
+  light/dark themes, theme colour, selectable UI font (**System** or installed
   **Source Han Sans**), and a seamless translucent window (Windows 11 **Mica**, **Mica Alt**, **Acrylic**,
   or custom GPU **Frosted** vibrancy with 5 transparency tiers from Solid to Ultra; system blur on macOS
   and KDE Plasma).

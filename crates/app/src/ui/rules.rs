@@ -151,10 +151,16 @@ impl RulesPage {
         };
 
         let _subs = vec![
-            cx.observe(&state, |page: &mut Self, _, cx| {
-                page.editable_providers = None;
-                cx.notify();
-            }),
+            cx.subscribe(
+                &state,
+                |page: &mut Self, _, changed: &crate::state::Page, cx| {
+                    if *changed != crate::state::Page::Rules {
+                        return;
+                    }
+                    page.editable_providers = None;
+                    cx.notify();
+                },
+            ),
             cx.subscribe_in(
                 &quick_value,
                 window,
@@ -2140,7 +2146,11 @@ impl RuleTesterView {
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder(t!("rules.tester_placeholder")));
         let _subs = vec![
-            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.subscribe(&state, |_, _, changed: &crate::state::Page, cx| {
+                if *changed == crate::state::Page::Rules {
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&input, |_, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     cx.notify();
@@ -2272,7 +2282,11 @@ struct ServiceLibraryView {
 impl ServiceLibraryView {
     fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        let _sub = cx.observe(&state, |_, _, cx| cx.notify());
+        let _sub = cx.subscribe(&state, |_, _, changed: &crate::state::Page, cx| {
+            if *changed == crate::state::Page::Rules {
+                cx.notify();
+            }
+        });
         Self {
             state,
             scroll: ScrollHandle::new(),

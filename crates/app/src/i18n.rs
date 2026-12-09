@@ -4193,10 +4193,6 @@ static TABLE: &[(&str, [&str; 4])] = &[
         ["System default", "跟随系统", "跟隨系統", "Системный"],
     ),
     (
-        "font.google_sans",
-        ["Google Sans", "Google Sans", "Google Sans", "Google Sans"],
-    ),
-    (
         "font.source_han_sans",
         ["Source Han Sans", "思源黑体", "思源黑體", "Source Han Sans"],
     ),

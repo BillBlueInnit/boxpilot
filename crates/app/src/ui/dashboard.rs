@@ -31,10 +31,16 @@ impl DashboardPage {
         let plot = cx.new(|_| TrafficPlot {
             state: state.clone(),
         });
-        let _sub = cx.observe(&state, |this: &mut Self, _, cx| {
-            this.plot.update(cx, |_, cx| cx.notify());
-            cx.notify();
-        });
+        let _sub = cx.subscribe(
+            &state,
+            |this: &mut Self, _, changed: &crate::state::Page, cx| {
+                if *changed != crate::state::Page::Dashboard {
+                    return;
+                }
+                this.plot.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            },
+        );
         Self { state, plot, _sub }
     }
 

@@ -30,7 +30,11 @@ impl ProxiesPage {
         let state = AppState::global(cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("proxies.filter")));
         let _subs = vec![
-            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.subscribe(&state, |_, _, changed: &crate::state::Page, cx| {
+                if *changed == crate::state::Page::Proxies {
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     cx.notify();

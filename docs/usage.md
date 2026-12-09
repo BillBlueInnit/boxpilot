@@ -168,7 +168,7 @@ matching order (**① Custom rules → ② Routing rule-sets → ③ Default fal
 - **General**: language, theme, **Theme colour**, launch at login, close to tray and
   **Lightweight mode** (closing the window frees the UI; the proxy keeps running in the tray).
 - **Graphics**: **Interface size** (follows OS text scale or custom percentage), **Interface font**
-  (**System**, bundled **Google Sans**, or **Source Han Sans** if installed — previewed live in the
+  (**System** or **Source Han Sans** if installed — previewed live in the
   picker with aligned vertical metrics), **GPU**, **Translucent window** with **Material** (Windows 11:
   **Mica**, **Mica Alt** default, **Acrylic**, or custom GPU **Frosted** vibrancy; macOS and KDE Plasma
   use the system blur), and 5 **Transparency** tiers (**Solid / Subtle / Balanced / Clear / Ultra**).

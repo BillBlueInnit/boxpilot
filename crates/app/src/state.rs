@@ -79,13 +79,15 @@ pub struct AppState {
     pub session_down: u64,
     /// Bumped whenever new log lines arrive.
     pub log_rev: u64,
-    last_rules_refresh: std::time::Instant,
+    last_relative_time_refresh: std::time::Instant,
     pub window: Option<AnyWindowHandle>,
     pub tray: Option<TrayHandle>,
     pub language: Language,
     /// When jumping from Rules to Proxies, selects this group tab once.
     pub pending_proxy_group: Option<String>,
 }
+
+impl gpui_kit::EventEmitter<Page> for AppState {}
 
 struct GlobalAppState(Entity<AppState>);
 impl Global for GlobalAppState {}
@@ -121,7 +123,7 @@ impl AppState {
             session_up: 0,
             session_down: 0,
             log_rev: 0,
-            last_rules_refresh: std::time::Instant::now(),
+            last_relative_time_refresh: std::time::Instant::now(),
             window: None,
             tray: None,
             language,
@@ -147,6 +149,7 @@ impl AppState {
             if page == Page::Proxies {
                 self.engine.refresh_proxies();
             }
+            cx.emit(page);
             cx.notify();
         }
     }
@@ -156,18 +159,29 @@ impl AppState {
         self.pending_proxy_group = Some(group);
         self.page = Page::Proxies;
         self.engine.refresh_proxies();
+        cx.emit(Page::Proxies);
         cx.notify();
     }
 
     pub fn handle_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
-        let refresh = should_refresh(self.page, &events, self.last_rules_refresh.elapsed());
+        let refresh_page = should_refresh(
+            self.page,
+            &events,
+            self.last_relative_time_refresh.elapsed(),
+        );
+        let mut refresh_shell = events
+            .iter()
+            .any(|e| matches!(e, Event::Settings | Event::Status | Event::CoreInfo));
+        let settings_changed = events.iter().any(|e| matches!(e, Event::Settings));
         if events.iter().any(|e| {
             matches!(
                 e,
                 Event::Settings | Event::RuleProviders | Event::Subscriptions
             )
         }) {
-            self.sidebar_counts = sidebar_counts(&self.engine);
+            let counts = sidebar_counts(&self.engine);
+            refresh_shell |= counts != self.sidebar_counts;
+            self.sidebar_counts = counts;
         }
         let mut notices = Vec::new();
         let mut tray_dirty = false;
@@ -189,23 +203,17 @@ impl AppState {
                 _ => {}
             }
         }
-        // Accumulate every traffic sample and log revision even when Rules is idle.
-        if !refresh {
-            return;
-        }
-        if self.page == Page::Rules {
-            self.last_rules_refresh = std::time::Instant::now();
-        }
-        let language = self.engine.settings().language;
-        if language != self.language {
-            self.language = language;
-            crate::i18n::set_language(language);
-            if let Some(tray) = &mut self.tray {
-                tray.relabel();
-            }
-            tray_dirty = true;
-            if let Some(window) = self.window {
-                let _ = window.update(cx, |_, window, _| window.refresh());
+        if settings_changed {
+            let language = self.engine.settings().language;
+            if language != self.language {
+                self.language = language;
+                crate::i18n::set_language(language);
+                if let Some(tray) = &mut self.tray {
+                    tray.relabel();
+                }
+                if let Some(window) = self.window {
+                    let _ = window.update(cx, |_, window, _| window.refresh());
+                }
             }
         }
         if tray_dirty {
@@ -225,7 +233,13 @@ impl AppState {
                 });
             }
         }
-        cx.notify();
+        if refresh_page {
+            self.last_relative_time_refresh = std::time::Instant::now();
+            cx.emit(self.page);
+        }
+        if refresh_shell {
+            cx.notify();
+        }
     }
 
     pub fn sync_tray(&mut self) {
@@ -277,11 +291,28 @@ fn sidebar_counts(engine: &Engine) -> (usize, usize) {
 }
 
 fn should_refresh(page: Page, events: &[Event], elapsed: std::time::Duration) -> bool {
-    page != Page::Rules
-        || elapsed.as_secs() >= 60
-        || events
-            .iter()
-            .any(|e| !matches!(e, Event::Traffic(_) | Event::Log))
+    (matches!(page, Page::Rules | Page::Subscriptions) && elapsed.as_secs() >= 60)
+        || events.iter().any(|event| match event {
+            Event::Settings => true,
+            Event::Traffic(_) => page == Page::Dashboard,
+            Event::Log => page == Page::Logs,
+            Event::Proxies | Event::RuleProviders => {
+                matches!(page, Page::Dashboard | Page::Proxies | Page::Rules)
+            }
+            Event::Delays => matches!(page, Page::Dashboard | Page::Proxies),
+            Event::Subscriptions => {
+                matches!(page, Page::Dashboard | Page::Proxies | Page::Subscriptions)
+            }
+            Event::Status => matches!(
+                page,
+                Page::Dashboard | Page::Proxies | Page::Connections | Page::Rules | Page::Settings
+            ),
+            Event::CoreInfo | Event::CoreDownload => {
+                matches!(page, Page::Dashboard | Page::Proxies | Page::Settings)
+            }
+            Event::Update => page == Page::Settings,
+            Event::Notice(..) => page == Page::Subscriptions,
+        })
 }
 
 #[cfg(test)]
@@ -315,6 +346,31 @@ mod tests {
         assert_eq!(trend.samples.len(), TREND_SAMPLES + 1);
         assert_eq!(trend.samples.front().unwrap().up, 40);
         assert_eq!(trend.samples.back().unwrap().down, 200);
+    }
+
+    #[test]
+    fn telemetry_refreshes_only_its_consumer() {
+        for page in Page::ALL {
+            assert_eq!(
+                should_refresh(page, &[Event::Log], Duration::ZERO),
+                page == Page::Logs
+            );
+            assert_eq!(
+                should_refresh(page, &[Event::Traffic(Traffic::default())], Duration::ZERO),
+                page == Page::Dashboard
+            );
+            assert!(should_refresh(page, &[Event::Settings], Duration::ZERO));
+        }
+    }
+
+    #[test]
+    fn legacy_font_settings_preserve_other_preferences() {
+        use boxpilot_core::model::{Settings, UiFont};
+        let settings: Settings =
+            serde_json::from_str(r#"{"ui_font":"google_sans","ui_scale":115}"#).unwrap();
+        assert_eq!(settings.ui_font, UiFont::System);
+        assert_eq!(settings.ui_scale, 115);
+        assert_eq!(serde_json::to_value(settings).unwrap()["ui_font"], "system");
     }
 
     #[test]
