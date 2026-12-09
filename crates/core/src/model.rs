@@ -347,6 +347,7 @@ pub struct Settings {
     pub last_update_check: i64,
     /// Interface size in percent; 0 follows the OS text-size setting.
     pub ui_scale: u32,
+    pub reduce_motion: bool,
     /// Window position and size from the last session (logical pixels).
     pub window: Option<SavedWindow>,
 }
@@ -430,6 +431,7 @@ impl Default for Settings {
             update_mode: UpdateMode::Notify,
             last_update_check: 0,
             ui_scale: 0,
+            reduce_motion: false,
             window: None,
         }
     }

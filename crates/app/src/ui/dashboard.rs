@@ -21,14 +21,21 @@ use crate::t;
 
 pub struct DashboardPage {
     state: Entity<AppState>,
+    plot: Entity<TrafficPlot>,
     _sub: Subscription,
 }
 
 impl DashboardPage {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        let _sub = cx.observe(&state, |_, _, cx| cx.notify());
-        Self { state, _sub }
+        let plot = cx.new(|_| TrafficPlot {
+            state: state.clone(),
+        });
+        let _sub = cx.observe(&state, |this: &mut Self, _, cx| {
+            this.plot.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        });
+        Self { state, plot, _sub }
     }
 
     fn current_node(&self, cx: &App) -> Option<String> {
@@ -250,13 +257,10 @@ impl DashboardPage {
         c
     }
 
-    /// A statistic whose number rolls toward its new value on a spring.
     fn stat(
-        id: &'static str,
         icon: impl Into<gpui_kit::component::Icon>,
         label: &str,
-        value: f32,
-        format: fn(f32) -> String,
+        value: String,
         sub: String,
         color: Hsla,
         cx: &App,
@@ -285,11 +289,7 @@ impl DashboardPage {
                     .text_2xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
-                    .with_spring(
-                        id,
-                        SpringAnimation::new(anim::SMOOTH).to(value),
-                        move |d, v| d.child(format(v.max(0.0))),
-                    ),
+                    .child(value),
             )
             .child(
                 div()
@@ -301,16 +301,10 @@ impl DashboardPage {
     }
 
     fn chart(&self, cx: &App) -> impl IntoElement {
-        let st = self.state.read(cx);
+        let samples = &self.state.read(cx).trend.samples;
+        let peak = samples.iter().map(|s| s.up.max(s.down)).max().unwrap_or(0);
+        let (down, up) = (cx.theme().chart_1, cx.theme().chart_2);
         let t = cx.theme();
-        let max = st
-            .traffic
-            .iter()
-            .map(|s| s.up + s.down)
-            .max()
-            .unwrap_or(0)
-            .max(64 * 1024);
-        let (down_c, up_c) = (t.chart_1, t.chart_2);
         card(cx)
             .child(
                 h_flex()
@@ -329,46 +323,31 @@ impl DashboardPage {
                                 h_flex()
                                     .gap_1p5()
                                     .items_center()
-                                    .child(dot(down_c))
+                                    .child(dot(down))
                                     .child(t!("stat.download")),
                             )
                             .child(
                                 h_flex()
                                     .gap_1p5()
                                     .items_center()
-                                    .child(dot(up_c))
+                                    .child(dot(up))
                                     .child(t!("stat.upload")),
                             )
-                            .child(t!("chart.peak", fmt_speed(max))),
+                            .child(t!("chart.peak", fmt_speed(peak))),
                     ),
             )
             .child(
-                h_flex()
-                    .h(dp(120.))
+                div()
                     .w_full()
-                    .items_end()
-                    .gap(dp(2.))
+                    .h(dp(120.))
+                    .overflow_hidden()
                     .border_b_1()
-                    .border_color(t.border)
-                    .children(st.traffic.iter().enumerate().map(|(i, s)| {
-                        // Each bar eases to its new height as samples shift left.
-                        let down = s.down as f32 / max as f32;
-                        let up = s.up as f32 / max as f32;
-                        v_flex()
-                            .flex_1()
-                            .h_full()
-                            .justify_end()
-                            .child(div().w_full().bg(up_c).rounded_t(dp(2.)).with_spring(
-                                ("bar-up", i),
-                                SpringAnimation::new(anim::SMOOTH).to(up),
-                                |d, v| d.h(relative(v.clamp(0.0, 1.0))),
-                            ))
-                            .child(div().w_full().bg(down_c).with_spring(
-                                ("bar-down", i),
-                                SpringAnimation::new(anim::SMOOTH).to(down),
-                                |d, v| d.h(relative(v.clamp(0.0, 1.0))),
-                            ))
-                    })),
+                    .border_color(hairline(cx))
+                    .child(
+                        self.plot
+                            .clone()
+                            .cached(gpui_kit::StyleRefinement::default().size_full()),
+                    ),
             )
     }
 
@@ -736,6 +715,169 @@ impl DashboardPage {
     }
 }
 
+struct TrafficPlot {
+    state: Entity<AppState>,
+}
+
+impl Render for TrafficPlot {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::canvas;
+        let trend = &self.state.read(cx).trend;
+        let samples = trend.samples.clone();
+        let updated = trend.updated;
+        let peak = samples.iter().map(|s| s.up.max(s.down)).max().unwrap_or(0);
+        // Use scale bands so a small new peak doesn't resize the entire trace.
+        let ceiling = peak
+            .max(64 * 1024)
+            .checked_next_power_of_two()
+            .unwrap_or(u64::MAX) as f32;
+        let wave = wave_points(
+            &samples
+                .iter()
+                .map(|s| [s.down as f32 / ceiling, s.up as f32 / ceiling])
+                .collect::<Vec<_>>(),
+        );
+        let t = cx.theme();
+        let (down, up) = (t.chart_1, t.chart_2);
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                if samples.len() < 2 {
+                    return;
+                }
+                let phase = if cx.reduce_motion() {
+                    1.0
+                } else {
+                    updated.map_or(1.0, |at| at.elapsed().as_secs_f32().min(1.0))
+                };
+                let step = bounds.size.width / (crate::state::TREND_SAMPLES - 1) as f32;
+                let start = bounds.right() - step * (samples.len() as f32 - 2.0 + phase);
+                let pad = dp(2.);
+                let height = bounds.size.height - pad * 2.;
+                // Continuous paths keep the overlap colour uniform across crossings.
+                for (channel, color) in [(1, up), (0, down)] {
+                    paint_wave(
+                        &wave,
+                        channel,
+                        color,
+                        start,
+                        step,
+                        bounds.bottom() - pad,
+                        height,
+                        window,
+                    );
+                }
+                if phase < 1.0 && peak > 0 {
+                    window.request_animation_frame();
+                }
+            },
+        )
+        .size_full()
+    }
+}
+
+/// Monotone cubic Hermite interpolation. Adjacent intervals share their tangent;
+/// only turning points and plateaus get a horizontal tangent.
+fn tangent(left: f32, right: f32) -> f32 {
+    if left * right > 0. {
+        2. * left * right / (left + right)
+    } else {
+        0.
+    }
+}
+
+type WavePoint = (f32, [f32; 2]);
+
+fn wave_points(samples: &[[f32; 2]]) -> Vec<WavePoint> {
+    let Some(&start) = samples.first() else {
+        return Vec::new();
+    };
+    let mut out = vec![(0., start)];
+    for i in 1..samples.len() {
+        let a = samples[i - 1];
+        let b = samples[i];
+        let slopes = [0, 1].map(|c| {
+            let delta = b[c] - a[c];
+            let before = if i > 1 {
+                tangent(a[c] - samples[i - 2][c], delta)
+            } else {
+                delta
+            };
+            let after = samples
+                .get(i + 1)
+                .map_or(delta, |next| tangent(delta, next[c] - b[c]));
+            (before, after)
+        });
+        for k in 1..=8 {
+            let t = k as f32 / 8.;
+            let u = 1. - t;
+            let x = (i - 1) as f32 + t;
+            let value = [0, 1].map(|c| {
+                u * u * (1. + 2. * t) * a[c]
+                    + t * t * (3. - 2. * t) * b[c]
+                    + u * t * (u * slopes[c].0 - t * slopes[c].1)
+            });
+            out.push((x, value));
+        }
+    }
+    out
+}
+
+fn paint_wave(
+    run: &[WavePoint],
+    channel: usize,
+    color: Hsla,
+    start: gpui_kit::Pixels,
+    step: gpui_kit::Pixels,
+    floor: gpui_kit::Pixels,
+    height: gpui_kit::Pixels,
+    window: &mut Window,
+) {
+    use gpui_kit::{PathBuilder, point};
+    let mut fill = PathBuilder::fill();
+    let mut edge = PathBuilder::stroke(dp(1.8));
+    fill.move_to(point(start + step * run[0].0, floor));
+    for (i, &(x, y)) in run.iter().enumerate() {
+        let pos = point(start + step * x, floor - height * y[channel]);
+        fill.line_to(pos);
+        if i == 0 {
+            edge.move_to(pos)
+        } else {
+            edge.line_to(pos)
+        }
+    }
+    fill.line_to(point(start + step * run.last().unwrap().0, floor));
+    fill.close();
+    if let Ok(area) = fill.build() {
+        window.paint_path(area, color.opacity(0.24));
+    }
+    if let Ok(line) = edge.build() {
+        window.paint_path(line, color);
+    }
+}
+
+#[cfg(test)]
+mod wave_tests {
+    use super::*;
+
+    #[test]
+    fn monotone_spans_keep_samples_and_bounds_through_crossings() {
+        let samples = [[0.0, 0.9], [0.25, 0.6], [0.7, 0.4], [0.9, 0.5]];
+        let points = wave_points(&samples);
+        assert_eq!(points.len(), 1 + 8 * (samples.len() - 1));
+        for &(x, y) in &points {
+            let i = (x.floor() as usize).min(samples.len() - 2);
+            for c in 0..2 {
+                let (a, b) = (samples[i][c], samples[i + 1][c]);
+                assert!(y[c] >= a.min(b) - 1e-6 && y[c] <= a.max(b) + 1e-6);
+            }
+        }
+        for (i, s) in samples.iter().enumerate() {
+            assert!(points.iter().any(|(x, y)| *x == i as f32 && y == s));
+        }
+    }
+}
+
 fn status_key(s: &CoreStatus) -> u8 {
     match s {
         CoreStatus::Stopped => 0,
@@ -750,15 +892,11 @@ impl Render for DashboardPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let st = self.state.read(cx);
         let engine = st.engine.clone();
-        let last = st.traffic.back().copied().unwrap_or_default();
+        let last = st.traffic;
         let (sup, sdown) = (st.session_up, st.session_down);
         let t = cx.theme();
         let (c_up, c_down, c_total, c_nodes) = (t.chart_2, t.chart_1, t.info, t.success);
         let subs = engine.subscriptions().len();
-        let speed = |v: f32| fmt_speed(v as u64);
-        let bytes = |v: f32| fmt_bytes(v as u64);
-        let count = |v: f32| format!("{}", v.round() as u64);
-
         page(t!("nav.dashboard"), None, vec![], cx)
             .child(self.hero(cx))
             .child(
@@ -766,41 +904,33 @@ impl Render for DashboardPage {
                     .gap_4()
                     .flex_wrap()
                     .child(Self::stat(
-                        "stat-up",
                         IconName::ArrowUp,
                         t!("stat.upload"),
-                        last.up as f32,
-                        speed,
+                        fmt_speed(last.up),
                         t!("stat.current").into(),
                         c_up,
                         cx,
                     ))
                     .child(Self::stat(
-                        "stat-down",
                         IconName::ArrowDown,
                         t!("stat.download"),
-                        last.down as f32,
-                        speed,
+                        fmt_speed(last.down),
                         t!("stat.current").into(),
                         c_down,
                         cx,
                     ))
                     .child(Self::stat(
-                        "stat-session",
                         extra_icon(Lucide::ArrowDownUp),
                         t!("stat.session"),
-                        (sup + sdown) as f32,
-                        bytes,
+                        fmt_bytes(sup + sdown),
                         format!("↑ {}  ↓ {}", fmt_bytes(sup), fmt_bytes(sdown)),
                         c_total,
                         cx,
                     ))
                     .child(Self::stat(
-                        "stat-nodes",
                         extra_icon(Lucide::Earth),
                         t!("stat.nodes"),
-                        engine.total_nodes() as f32,
-                        count,
+                        engine.total_nodes().to_string(),
                         t!("stat.from_subs", subs),
                         c_nodes,
                         cx,

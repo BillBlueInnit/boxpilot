@@ -1,7 +1,6 @@
-//! UI-side application state: page selection, traffic history and the bridge
+//! UI-side application state: page selection, traffic counters and the bridge
 //! between engine events and GPUI.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use boxpilot_core::clash_api::Traffic;
@@ -11,8 +10,6 @@ use gpui_kit::{AnyWindowHandle, App, Context, Entity, Global};
 
 use crate::t;
 use crate::tray::TrayHandle;
-
-pub const TRAFFIC_SAMPLES: usize = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -53,10 +50,31 @@ impl Page {
     }
 }
 
+pub const TREND_SAMPLES: usize = 60;
+
+#[derive(Default)]
+pub struct TrafficTrend {
+    pub samples: std::collections::VecDeque<Traffic>,
+    pub updated: Option<std::time::Instant>,
+}
+
+impl TrafficTrend {
+    fn push(&mut self, sample: Traffic) {
+        // An extra old point keeps the left boundary continuous during scrolling.
+        if self.samples.len() == TREND_SAMPLES + 1 {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(sample);
+        self.updated = Some(std::time::Instant::now());
+    }
+}
+
 pub struct AppState {
     pub engine: Arc<Engine>,
     pub page: Page,
-    pub traffic: VecDeque<Traffic>,
+    pub traffic: Traffic,
+    pub trend: TrafficTrend,
+    pub sidebar_counts: (usize, usize),
     pub session_up: u64,
     pub session_down: u64,
     /// Bumped whenever new log lines arrive.
@@ -95,9 +113,11 @@ pub fn notice_text(msg: &Msg) -> String {
 impl AppState {
     pub fn new(engine: Arc<Engine>, language: Language) -> Self {
         Self {
+            sidebar_counts: sidebar_counts(&engine),
             engine,
             page: Page::Dashboard,
-            traffic: VecDeque::from(vec![Traffic::default(); TRAFFIC_SAMPLES]),
+            traffic: Traffic::default(),
+            trend: TrafficTrend::default(),
             session_up: 0,
             session_down: 0,
             log_rev: 0,
@@ -141,21 +161,31 @@ impl AppState {
 
     pub fn handle_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
         let refresh = should_refresh(self.page, &events, self.last_rules_refresh.elapsed());
+        if events.iter().any(|e| {
+            matches!(
+                e,
+                Event::Settings | Event::RuleProviders | Event::Subscriptions
+            )
+        }) {
+            self.sidebar_counts = sidebar_counts(&self.engine);
+        }
         let mut notices = Vec::new();
         let mut tray_dirty = false;
         for e in events {
             match e {
                 Event::Traffic(t) => {
-                    if self.traffic.len() >= TRAFFIC_SAMPLES {
-                        self.traffic.pop_front();
-                    }
-                    self.traffic.push_back(t);
+                    self.traffic = t;
+                    self.trend.push(t);
                     self.session_up += t.up;
                     self.session_down += t.down;
                 }
                 Event::Log => self.log_rev += 1,
                 Event::Notice(kind, msg) => notices.push((kind, msg)),
-                Event::Status | Event::Settings => tray_dirty = true,
+                Event::Settings => {
+                    cx.set_reduce_motion(self.engine.settings().reduce_motion);
+                    tray_dirty = true;
+                }
+                Event::Status => tray_dirty = true,
                 _ => {}
             }
         }
@@ -224,6 +254,28 @@ impl AppState {
     }
 }
 
+fn sidebar_counts(engine: &Engine) -> (usize, usize) {
+    let sub_count = engine.subscriptions().len();
+    let custom_groups = engine.custom_rule_groups();
+    let custom_count = engine
+        .custom_rules_parsed()
+        .iter()
+        .filter(|r| {
+            r.enabled
+                && r.error.is_none()
+                && r.group.as_deref().is_none_or(|gn| {
+                    custom_groups
+                        .iter()
+                        .find(|g| g.name.eq_ignore_ascii_case(gn))
+                        .is_none_or(|g| g.enabled)
+                })
+        })
+        .count();
+    let rule_count = engine.rule_providers().iter().filter(|p| p.enabled).count() + custom_count;
+
+    (sub_count, rule_count)
+}
+
 fn should_refresh(page: Page, events: &[Event], elapsed: std::time::Duration) -> bool {
     page != Page::Rules
         || elapsed.as_secs() >= 60
@@ -236,6 +288,34 @@ fn should_refresh(page: Page, events: &[Event], elapsed: std::time::Duration) ->
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn motion_preference_survives_restart_and_defaults_for_existing_settings() {
+        use boxpilot_core::model::Settings;
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.reduce_motion);
+        settings.reduce_motion = true;
+        let saved = serde_json::to_vec(&settings).unwrap();
+        assert!(
+            serde_json::from_slice::<Settings>(&saved)
+                .unwrap()
+                .reduce_motion
+        );
+    }
+
+    #[test]
+    fn traffic_plot_retains_one_extra_sample_for_scroll_continuity() {
+        let mut trend = TrafficTrend::default();
+        for rate in 0..=100 {
+            trend.push(Traffic {
+                up: rate,
+                down: rate * 2,
+            });
+        }
+        assert_eq!(trend.samples.len(), TREND_SAMPLES + 1);
+        assert_eq!(trend.samples.front().unwrap().up, 40);
+        assert_eq!(trend.samples.back().unwrap().down, 200);
+    }
 
     #[test]
     fn rules_coalesce_telemetry_but_refresh_data_and_relative_times() {

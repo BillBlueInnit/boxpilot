@@ -78,6 +78,7 @@ fn main() {
     app.on_reopen(ui::show_main_window);
     app.run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        cx.set_reduce_motion(settings.reduce_motion);
         ui::init(cx);
         ui::layout::refresh_system_scale();
 

@@ -248,6 +248,24 @@ static TABLE: &[(&str, [&str; 4])] = &[
     ),
     ("chart.traffic", ["Traffic", "流量", "流量", "Трафик"]),
     (
+        "set.reduce_motion",
+        [
+            "Reduce motion",
+            "减弱动画效果",
+            "減弱動畫效果",
+            "Уменьшить движение",
+        ],
+    ),
+    (
+        "set.reduce_motion_desc",
+        [
+            "Show changes immediately throughout the app, including scrolling, transitions and the traffic graph.",
+            "整个应用直接显示变化，关闭平滑滚动、过渡动画和流量图动画。",
+            "整個應用程式直接顯示變化，關閉平滑捲動、轉場與流量圖動畫。",
+            "Показывать изменения сразу во всём приложении, отключая анимацию прокрутки, переходов и графика трафика.",
+        ],
+    ),
+    (
         "chart.peak",
         ["peak {0}", "峰值 {0}", "峰值 {0}", "пик {0}"],
     ),

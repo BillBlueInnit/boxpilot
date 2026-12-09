@@ -1,7 +1,7 @@
 //! Smooth scrolling for any GPUI scroll container.
 //!
 //! GPUI applies wheel deltas instantly. This wrapper watches the container's
-//! [`ScrollHandle`]: whenever the offset jumps (wheel notch, keyboard, scrollbar,
+//! [`gpui_kit::ScrollHandle`]: whenever the offset jumps (wheel notch, keyboard, scrollbar,
 //! programmatic scroll), the jump becomes the new *target* and the visible
 //! offset follows it on a critically damped spring. Consecutive notches add to
 //! the target, so a fast spin travels the full distance.
@@ -18,7 +18,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
-    Point, ScrollHandle, ScrollWheelEvent, SpringConfig, SpringState, Window, point, px,
+    Point, ScrollWheelEvent, SpringConfig, SpringState, Window, point, px,
 };
 use gpui_kit::{Div, div};
 
@@ -30,18 +30,18 @@ const SCROLL_SPRING: SpringConfig = SpringConfig::new(520.0, 45.6, 1.0);
 /// Distance (px) under which the spring is considered settled.
 const EPSILON: f32 = 0.35;
 
-pub struct SmoothScroll {
+pub struct SmoothScroll<H> {
     id: ElementId,
-    handle: ScrollHandle,
+    handle: H,
     child: Option<AnyElement>,
 }
 
 /// Wraps `child`, a scroll container tracking `handle`, with spring smoothing.
-pub fn smooth_scroll(
+pub fn smooth_scroll<H: ScrollbarHandle + Clone>(
     id: impl Into<ElementId>,
-    handle: &ScrollHandle,
+    handle: &H,
     child: impl IntoElement,
-) -> SmoothScroll {
+) -> SmoothScroll<H> {
     SmoothScroll {
         id: id.into(),
         handle: handle.clone(),
@@ -67,7 +67,7 @@ struct State {
     dragging: Rc<Cell<bool>>,
 }
 
-impl IntoElement for SmoothScroll {
+impl<H: ScrollbarHandle + Clone> IntoElement for SmoothScroll<H> {
     type Element = Self;
 
     fn into_element(self) -> Self::Element {
@@ -93,7 +93,7 @@ fn step(axis: &mut Axis, jump: f32, min: f32, dt: f32) -> bool {
     settled
 }
 
-impl Element for SmoothScroll {
+impl<H: ScrollbarHandle + Clone> Element for SmoothScroll<H> {
     type RequestLayoutState = AnyElement;
     type PrepaintState = (Rc<Cell<bool>>, Rc<Cell<bool>>);
 
@@ -131,7 +131,7 @@ impl Element for SmoothScroll {
             window.with_element_state(id.unwrap(), |state: Option<State>, window| {
                 let now = Instant::now();
                 let actual = handle.offset();
-                let max = handle.max_offset();
+                let max = handle.content_size() - handle.viewport_bounds().size;
                 let mut state = state.unwrap_or_else(|| State {
                     x: Axis {
                         spring: SpringState {
@@ -158,8 +158,18 @@ impl Element for SmoothScroll {
                     .duration_since(state.updated)
                     .as_secs_f32()
                     .min(1.0 / 20.0);
-                let settled_x = step(&mut state.x, jump.x.as_f32(), -max.x.as_f32(), dt);
-                let settled_y = step(&mut state.y, jump.y.as_f32(), -max.y.as_f32(), dt);
+                let settled_x = step(
+                    &mut state.x,
+                    jump.x.as_f32(),
+                    -max.width.as_f32().max(0.),
+                    dt,
+                );
+                let settled_y = step(
+                    &mut state.y,
+                    jump.y.as_f32(),
+                    -max.height.as_f32().max(0.),
+                    dt,
+                );
                 let direct = state.precise.get() || state.dragging.get();
                 if reduce_motion || (direct && scrolled) {
                     state.x.spring = SpringState {
@@ -174,7 +184,9 @@ impl Element for SmoothScroll {
                     window.request_animation_frame();
                 }
                 let visual = point(px(state.x.spring.position), px(state.y.spring.position));
-                handle.set_offset(visual);
+                if actual != visual {
+                    handle.set_offset(visual);
+                }
                 state.written = visual;
                 state.updated = now;
                 let flags = (state.precise.clone(), state.dragging.clone());

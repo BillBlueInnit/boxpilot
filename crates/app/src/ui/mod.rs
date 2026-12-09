@@ -613,24 +613,7 @@ impl MainView {
             .core_version_display()
             .map(|v| format!("sing-box {v}"))
             .unwrap_or_else(|| t!("core.not_installed_short").to_string());
-        let sub_count = engine.subscriptions().len();
-        let custom_groups = engine.custom_rule_groups();
-        let custom_count = engine
-            .custom_rules_parsed()
-            .iter()
-            .filter(|r| {
-                r.enabled
-                    && r.error.is_none()
-                    && r.group.as_deref().is_none_or(|gn| {
-                        custom_groups
-                            .iter()
-                            .find(|g| g.name.eq_ignore_ascii_case(gn))
-                            .is_none_or(|g| g.enabled)
-                    })
-            })
-            .count();
-        let rule_count =
-            engine.rule_providers().iter().filter(|p| p.enabled).count() + custom_count;
+        let (sub_count, rule_count) = self.state.read(cx).sidebar_counts;
 
         // The selection indicator and its left accent bar travel together as
         // one unit on a single spring so they stay aligned at every frame.
@@ -840,6 +823,9 @@ impl Render for MainView {
             self.last_page = page;
             self.scroll[page.index()]
                 .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
+            if page == Page::Rules {
+                self.rules.read(cx).scroll_to_top();
+            }
             if page == Page::Connections {
                 self.connections.update(cx, |c, _| c.scroll_to_top());
             }
@@ -899,7 +885,14 @@ impl Render for MainView {
         let top_pad = 20.0;
         // Render the active page immediately at full opacity so switching pages
         // never flashes blank; each scrollable page keeps its own scroll offset.
-        let body = if full_height {
+        let body = if page == Page::Rules {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(content)
+                .into_any_element()
+        } else if full_height {
             v_flex()
                 .flex_1()
                 .min_h_0()

@@ -91,6 +91,7 @@ pub fn apply(settings: &Settings, cx: &mut App) {
         selection = c.opacity(0.3),
         caret = c,
         chart_1 = c,
+        chart_2 = gpui_kit::hsla((c.h + 0.85) % 1., c.s, if dark { 0.62 } else { 0.36 }, 1.),
     );
 
     // Neutrals (Fluent): text, strokes, fills. Translucent fills and strokes

@@ -85,6 +85,7 @@ impl Render for DragRulePreview {
 
 pub struct RulesPage {
     state: Entity<AppState>,
+    scroll: gpui_kit::ListState,
     // Custom rules: visual quick-add + groups + text editor
     custom_mode: CustomViewMode,
     quick_kind: CustomRuleKind,
@@ -97,6 +98,7 @@ pub struct RulesPage {
     /// The custom rules last synced into the text editor.
     custom_seen: String,
     parsed_rules: Vec<CustomRule>,
+    editable_providers: Option<HashSet<String>>,
     // Rule-sets bulk selection
     sel: Selection,
     // Advanced collapsible section
@@ -149,7 +151,10 @@ impl RulesPage {
         };
 
         let _subs = vec![
-            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.observe(&state, |page: &mut Self, _, cx| {
+                page.editable_providers = None;
+                cx.notify();
+            }),
             cx.subscribe_in(
                 &quick_value,
                 window,
@@ -176,6 +181,8 @@ impl RulesPage {
 
         Self {
             state,
+            scroll: gpui_kit::ListState::new(6, gpui_kit::ListAlignment::Top, dp(28.))
+                .with_uniform_item_height(dp(180.)),
             custom_mode: CustomViewMode::Visual,
             quick_kind: CustomRuleKind::DomainSuffix,
             quick_value,
@@ -185,6 +192,7 @@ impl RulesPage {
             collapsed_groups: HashSet::new(),
             custom_text,
             custom_seen: s.custom_rules.clone(),
+            editable_providers: None,
             parsed_rules: boxpilot_core::rules::parse_custom_rule_list(&s.custom_rules),
             sel: Selection::default(),
             advanced_open: false,
@@ -359,6 +367,15 @@ impl RulesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let settings = self.state.read(cx).engine.settings();
+        if self.custom_seen != settings.custom_rules {
+            self.parsed_rules =
+                boxpilot_core::rules::parse_custom_rule_list(&settings.custom_rules);
+            self.custom_seen = settings.custom_rules;
+            let text = self.custom_seen.clone();
+            self.custom_text
+                .update(cx, |i, cx| i.set_value(text, window, cx));
+        }
         sync_placeholder(
             &self.quick_value,
             quick_placeholder(self.quick_kind),
@@ -1402,7 +1419,10 @@ impl RulesPage {
         } else {
             "proxy".to_string()
         };
-        let text_file = engine.rule_provider_text_file(&p.id);
+        let editable = self
+            .editable_providers
+            .as_ref()
+            .is_some_and(|ids| ids.contains(&p.id));
         let edit = p.clone();
         let name_del = display_name.clone();
         let group_tag = own_active.then(|| own_tag.unwrap_or_else(|| p.name.clone()));
@@ -1557,7 +1577,7 @@ impl RulesPage {
                                 }))
                                 .child(hinted_button(
                                     ("rp-file", idx),
-                                    if text_file.is_some() {
+                                    if editable {
                                         t!("tip.edit_file")
                                     } else {
                                         t!("tip.edit_file_binary")
@@ -1566,7 +1586,7 @@ impl RulesPage {
                                         b.ghost()
                                             .small()
                                             .icon(extra_icon(Lucide::FilePen))
-                                            .disabled(text_file.is_none())
+                                            .disabled(!editable)
                                             .on_click(move |_, window, cx| {
                                                 let Some((path, local)) =
                                                     e_file.rule_provider_text_file(&id_file)
@@ -1685,29 +1705,12 @@ fn switch_row(
     )
 }
 
-impl Render for RulesPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let engine = self.state.read(cx).engine.clone();
-        let s = engine.settings();
-        if self.custom_seen != s.custom_rules {
-            self.parsed_rules = boxpilot_core::rules::parse_custom_rule_list(&s.custom_rules);
-            self.custom_seen = s.custom_rules.clone();
-            let text = s.custom_rules.clone();
-            self.custom_text
-                .update(cx, |i, cx| i.set_value(text, window, cx));
-        }
+impl RulesPage {
+    pub fn scroll_to_top(&self) {
+        self.scroll.scroll_to(gpui_kit::ListOffset::default());
+    }
 
-        let providers = engine.rule_providers();
-        let t = cx.theme();
-        let group_names = engine.proxy_group_names();
-        let any_updating = providers.iter().any(|p| engine.is_updating(&p.id));
-        let order: Vec<String> = providers.iter().map(|p| p.id.clone()).collect();
-        self.sel.retain(&order);
-        if providers.is_empty() {
-            self.sel.active = false;
-        }
-        let this = cx.entity().downgrade();
-
+    fn header(&self, cx: &App) -> Div {
         let actions = vec![
             btn("open-tester")
                 .small()
@@ -1735,6 +1738,37 @@ impl Render for RulesPage {
                 .on_click(|_, window, cx| open_rule_editor(None, window, cx))
                 .into_any_element(),
         ];
+
+        page(
+            t!("nav.rules"),
+            Some(t!("rules.pipeline_subtitle").to_string()),
+            actions,
+            cx,
+        )
+    }
+
+    fn provider_section(&mut self, cx: &mut Context<Self>) -> Div {
+        let engine = self.state.read(cx).engine.clone();
+        let providers = engine.rule_providers();
+        // File availability can change on a provider update. A scroll or hover
+        // only repaints the existing rows and should never stat each path.
+        if self.editable_providers.is_none() {
+            self.editable_providers = Some(
+                providers
+                    .iter()
+                    .filter(|p| engine.rule_provider_text_file(&p.id).is_some())
+                    .map(|p| p.id.clone())
+                    .collect(),
+            );
+        }
+        let group_names = engine.proxy_group_names();
+        let any_updating = providers.iter().any(|p| engine.is_updating(&p.id));
+        let order: Vec<String> = providers.iter().map(|p| p.id.clone()).collect();
+        self.sel.retain(&order);
+        if providers.is_empty() {
+            self.sel.active = false;
+        }
+        let this = cx.entity().downgrade();
 
         // Section ②: Routing rule-sets
         let ids = Rc::new(order.clone());
@@ -1897,6 +1931,12 @@ impl Render for RulesPage {
                     .child(self.provider_row(p, &group_names, i, providers.len(), this.clone(), cx))
             }));
 
+        rulesets_card
+    }
+
+    fn fallback(&self, cx: &App) -> Div {
+        let engine = self.state.read(cx).engine.clone();
+        let s = engine.settings();
         // Section ③: Default fallback
         let e_final = engine.clone();
         let fallback_card = card(cx)
@@ -1939,6 +1979,14 @@ impl Render for RulesPage {
                 cx,
             ));
 
+        fallback_card
+    }
+
+    fn advanced(&self, cx: &Context<Self>) -> Div {
+        let engine = self.state.read(cx).engine.clone();
+        let s = engine.settings();
+        let t = cx.theme();
+        let this = cx.entity().downgrade();
         // Collapsible advanced rule sources
         let this_adv = this.clone();
         let adv_open = self.advanced_open;
@@ -2006,24 +2054,42 @@ impl Render for RulesPage {
                     ))
             });
 
-        let profiles_card = self.render_profiles(&providers, window, cx);
-        let custom_card = self.render_custom_section(&group_names, window, cx);
+        advanced_card
+    }
+}
 
-        page(
-            t!("nav.rules"),
-            Some(t!("rules.pipeline_subtitle").to_string()),
-            actions,
-            cx,
+impl Render for RulesPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let inset = dp(super::layout::metrics(window).inset);
+        let list = gpui_kit::list(self.scroll.clone(), move |index, window, cx| {
+            view.update(cx, |page, cx| {
+                let engine = page.state.read(cx).engine.clone();
+                let section = match index {
+                    0 => page.header(cx),
+                    1 => page.render_profiles(&engine.rule_providers(), window, cx),
+                    2 => page.render_custom_section(&engine.proxy_group_names(), window, cx),
+                    3 => page.provider_section(cx),
+                    4 => page.fallback(cx),
+                    5 => page.advanced(cx),
+                    _ => unreachable!(),
+                };
+                div()
+                    .w_full()
+                    .px(inset)
+                    .when(index == 0, |d| d.pt(dp(20.)))
+                    .pb_4()
+                    .child(section)
+                    .into_any_element()
+            })
+        })
+        .size_full();
+        super::smooth_scroll::with_scrollbar(
+            "rules-bar",
+            &self.scroll,
+            super::smooth_scroll::smooth_scroll("rules-smooth", &self.scroll, list),
         )
-        .child(
-            v_flex()
-                .gap_4()
-                .child(profiles_card)
-                .child(custom_card)
-                .child(rulesets_card)
-                .child(fallback_card)
-                .child(advanced_card),
-        )
+        .size_full()
     }
 }
 

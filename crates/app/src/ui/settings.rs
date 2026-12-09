@@ -697,6 +697,15 @@ impl SettingsPage {
         card(cx)
             .gap_1()
             .child(section_title(t!("set.graphics"), cx))
+            .child(switch_row(
+                "reduce-motion",
+                t!("set.reduce_motion"),
+                t!("set.reduce_motion_desc"),
+                s.reduce_motion,
+                &engine,
+                |settings, enabled| settings.reduce_motion = enabled,
+                cx,
+            ))
             .child(setting_row(
                 t!("set.scale"),
                 Some(t!("set.scale_desc")),
