@@ -90,6 +90,257 @@ macro_rules! t {
 
 /// `[English, 简体中文, 繁體中文, Русский]`
 static TABLE: &[(&str, [&str; 4])] = &[
+    // Windows network privacy
+    (
+        "privacy.checked",
+        [
+            "Snapshot at {0} · routes may change",
+            "{0} 检测快照 · 分流路径可能变化",
+            "{0} 檢測快照 · 分流路徑可能改變",
+            "Снимок в {0} · маршруты могут измениться",
+        ],
+    ),
+    (
+        "privacy.title",
+        [
+            "Network privacy",
+            "网络隐私",
+            "網路隱私",
+            "Конфиденциальность сети",
+        ],
+    ),
+    (
+        "privacy.offline",
+        [
+            "Start the core to check network paths.",
+            "启动内核后可检测网络路径。",
+            "啟動核心後可檢測網路路徑。",
+            "Для диагностики запустите ядро.",
+        ],
+    ),
+    (
+        "privacy.no_tun",
+        [
+            "TUN is off. Windows DNS may bypass the app proxy.",
+            "TUN 未开启，Windows 的 DNS 查询可能绕过应用代理。",
+            "TUN 未開啟，Windows 的 DNS 查詢可能繞過應用程式代理。",
+            "TUN выключен. Запросы DNS Windows могут идти в обход прокси.",
+        ],
+    ),
+    (
+        "privacy.relaxed",
+        [
+            "TUN strict routing is off or relaxed. Some traffic may go directly.",
+            "TUN 严格路由已关闭或放宽，部分流量可能直连。",
+            "TUN 嚴格路由已關閉或放寬，部分流量可能直連。",
+            "Строгая маршрутизация TUN выключена или ослаблена. Возможны прямые подключения.",
+        ],
+    ),
+    (
+        "privacy.strict",
+        [
+            "TUN strict routing is enabled in settings. Direct rules still apply.",
+            "已设置 TUN 严格路由，直连规则仍生效。",
+            "已設定 TUN 嚴格路由，直連規則仍生效。",
+            "Включена строгая маршрутизация TUN. Правила прямого подключения действуют.",
+        ],
+    ),
+    (
+        "privacy.check",
+        [
+            "IP and DNS check",
+            "出口 IP 与 DNS 泄漏检测",
+            "出口 IP 與 DNS 洩漏檢測",
+            "Проверка IP и утечек DNS",
+        ],
+    ),
+    (
+        "privacy.disclosure",
+        [
+            "On request, ipify.org and dnsleak.dev see the exit IP under current rules. Windows resolves test names, revealing its resolvers to dnsleak.dev.",
+            "点击后按当前分流规则访问 ipify.org 和 dnsleak.dev，服务方会看到出口 IP。Windows 会解析测试域名，dnsleak.dev 可看到所用的解析服务器。",
+            "點擊後依目前分流規則存取 ipify.org 和 dnsleak.dev，服務方會看到出口 IP。Windows 會解析測試網域，dnsleak.dev 可看到所用的解析伺服器。",
+            "По запросу ipify.org и dnsleak.dev увидят выходной IP согласно правилам маршрутизации. Запросы Windows к тестовым доменам покажут dnsleak.dev ваши DNS-серверы.",
+        ],
+    ),
+    (
+        "privacy.run",
+        ["Run check", "开始检测", "開始檢測", "Проверить"],
+    ),
+    (
+        "privacy.retry",
+        [
+            "The core changed or did not respond. Run the check again.",
+            "内核发生切换或没有响应，请重新检测。",
+            "核心已切換或沒有回應，請重新檢測。",
+            "Ядро сменилось или не отвечает. Повторите проверку.",
+        ],
+    ),
+    (
+        "privacy.unavailable",
+        ["Unavailable", "未测得", "未測得", "Нет данных"],
+    ),
+    (
+        "privacy.ips",
+        [
+            "IPv4  {0}    IPv6  {1}",
+            "IPv4  {0}    IPv6  {1}",
+            "IPv4  {0}    IPv6  {1}",
+            "IPv4  {0}    IPv6  {1}",
+        ],
+    ),
+    (
+        "privacy.proxy_on",
+        [
+            "Windows system proxy points to BoxPilot.",
+            "Windows 系统代理指向 BoxPilot。",
+            "Windows 系統代理指向 BoxPilot。",
+            "Системный прокси Windows указывает на BoxPilot.",
+        ],
+    ),
+    (
+        "privacy.proxy_off",
+        [
+            "Windows system proxy is off or points elsewhere.",
+            "Windows 系统代理未启用或指向其他地址。",
+            "Windows 系統代理未啟用或指向其他位址。",
+            "Системный прокси Windows отключён или указывает на другой адрес.",
+        ],
+    ),
+    (
+        "privacy.dns_ok",
+        [
+            "No DNS anomaly observed in this sample.",
+            "本次 DNS 采样未发现异常。",
+            "本次 DNS 取樣未發現異常。",
+            "В этой выборке DNS отклонений не обнаружено.",
+        ],
+    ),
+    (
+        "privacy.dns_split",
+        [
+            "DNS queries took different paths. Check the providers below.",
+            "DNS 查询出现分流，请核对下方的解析服务商。",
+            "DNS 查詢出現分流，請核對下方的解析服務商。",
+            "Запросы DNS разделились. Проверьте список операторов.",
+        ],
+    ),
+    (
+        "privacy.dns_unknown",
+        [
+            "DNS result inconclusive or incomplete.",
+            "DNS 检测结果不足，无法判断。",
+            "DNS 檢測結果不足，無法判斷。",
+            "Недостаточно данных для вывода о DNS.",
+        ],
+    ),
+    (
+        "privacy.operators",
+        [
+            "DNS providers · {0}",
+            "DNS 服务商 · {0}",
+            "DNS 服務商 · {0}",
+            "Операторы DNS · {0}",
+        ],
+    ),
+    (
+        "privacy.clear",
+        [
+            "Clear results",
+            "清除结果",
+            "清除結果",
+            "Очистить результаты",
+        ],
+    ),
+    (
+        "privacy.audit",
+        [
+            "Connection audit",
+            "连接审计",
+            "連線稽核",
+            "Аудит подключений",
+        ],
+    ),
+    (
+        "privacy.audit_desc",
+        [
+            "See apps, destinations, matched rules and outbound routes observed by the core.",
+            "查看内核捕获的进程、目标、命中规则和实际出站。",
+            "查看核心捕獲的程序、目標、命中規則與實際出站。",
+            "Процессы, адреса, правила и выходные маршруты, видимые ядру.",
+        ],
+    ),
+    (
+        "privacy.audit_stats",
+        [
+            "Snapshot · {0} connections · {1} direct · {2} unknown process",
+            "检测快照 · {0} 条连接 · {1} 条直连 · {2} 条进程未知",
+            "檢測快照 · {0} 條連線 · {1} 條直連 · {2} 條程序未知",
+            "Снимок · всего {0} · напрямую {1} · процесс неизвестен {2}",
+        ],
+    ),
+    (
+        "privacy.guard",
+        [
+            "Block direct connections by app",
+            "应用断线保护",
+            "應用程式斷線保護",
+            "Защита приложений от прямых подключений",
+        ],
+    ),
+    (
+        "privacy.guard_desc",
+        [
+            "Requires administrator rights. Only loopback connections are allowed for selected EXEs until released or BoxPilot exits. Use a local app proxy. TUN alone is insufficient.",
+            "需要管理员权限。选中的 EXE 只能连接本机回环地址，直到解除保护或退出 BoxPilot。应用需使用本地代理，单独使用 TUN 不适用。",
+            "需要管理員權限。選取的 EXE 只能連到本機回環位址，直到解除保護或退出 BoxPilot。應用程式需使用本機代理，單獨使用 TUN 不適用。",
+            "Нужны права администратора. Выбранным EXE разрешены только подключения через loopback до снятия защиты или выхода из BoxPilot. Настройте локальный прокси в приложении. Одного TUN недостаточно.",
+        ],
+    ),
+    (
+        "privacy.pick",
+        ["Choose EXE", "选择程序", "選取程式", "Выбрать EXE"],
+    ),
+    (
+        "privacy.confirm",
+        [
+            "Applies to every instance at this path, including LAN traffic. Other executables and system DNS are outside its scope. Restart the selected app after enabling.",
+            "该路径下所有实例都会受限，包括局域网连接。其他 EXE 和系统 DNS 不在保护范围内。启用后请重启所选应用。",
+            "該路徑下的所有執行個體都會受限，包括區域網路連線。其他 EXE 和系統 DNS 不在保護範圍內。啟用後請重新啟動所選程式。",
+            "Ограничение затронет все экземпляры по этому пути, включая локальную сеть. Другие EXE и системный DNS не затрагиваются. Перезапустите выбранное приложение.",
+        ],
+    ),
+    (
+        "privacy.enable",
+        [
+            "Allow loopback only",
+            "仅允许本机回环",
+            "僅允許本機回環",
+            "Только loopback",
+        ],
+    ),
+    (
+        "privacy.release",
+        ["Remove protection", "解除保护", "解除保護", "Снять защиту"],
+    ),
+    (
+        "privacy.failed",
+        [
+            "Could not change app protection. Check the EXE path and administrator rights. {0}",
+            "无法修改保护规则，请检查程序路径和管理员权限。{0}",
+            "無法修改保護規則，請檢查程式路徑與管理員權限。{0}",
+            "Не удалось изменить защиту. Проверьте путь к EXE и права администратора. {0}",
+        ],
+    ),
+    (
+        "privacy.logs",
+        [
+            "BoxPilot masks URLs, common credentials, hosts and IP addresses in logs.",
+            "BoxPilot 日志自动遮盖网址、常见凭据、主机名和 IP 地址。",
+            "BoxPilot 日誌自動遮蔽網址、常見憑證、主機名稱及 IP 位址。",
+            "В журналах BoxPilot скрываются URL, типичные учётные данные, имена узлов и IP-адреса.",
+        ],
+    ),
     // Navigation
     ("nav.dashboard", ["Dashboard", "仪表盘", "儀表板", "Обзор"]),
     ("nav.proxies", ["Proxies", "代理", "代理", "Прокси"]),

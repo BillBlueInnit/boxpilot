@@ -25,6 +25,9 @@ use super::widgets::*;
 use crate::state::AppState;
 use crate::t;
 
+#[cfg(windows)]
+mod privacy;
+
 type Getter = fn(&Settings) -> String;
 type Setter = fn(&mut Settings, &str) -> Result<(), &'static str>;
 
@@ -227,6 +230,8 @@ fn spec(f: F) -> (Getter, Setter, String) {
 }
 
 pub struct SettingsPage {
+    #[cfg(windows)]
+    privacy: privacy::Panel,
     state: Entity<AppState>,
     fields: Vec<(F, Field)>,
     /// Text input width for the current window size (dp).
@@ -281,6 +286,8 @@ impl SettingsPage {
         Self {
             state,
             fields,
+            #[cfg(windows)]
+            privacy: Default::default(),
             input_w: 300.0,
             _subs: subs,
         }
@@ -1353,6 +1360,8 @@ impl Render for SettingsPage {
                 })
                 .into_any_element(),
             graphics,
+            #[cfg(windows)]
+            self.privacy_section(cx).into_any_element(),
             self.updates_section(cx).into_any_element(),
             self.core_section(cx).into_any_element(),
             card(cx)

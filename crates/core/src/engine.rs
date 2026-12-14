@@ -33,6 +33,9 @@ use crate::store::{APP_NAME, Paths, Store};
 use crate::sys;
 use crate::update;
 
+#[cfg(windows)]
+pub mod privacy;
+
 pub const TUN_NEEDS_ADMIN: &str = "TUN mode requires administrator rights";
 const MAX_LOGS: usize = 2000;
 /// Config changes arriving within this window share one core reload.
@@ -373,6 +376,8 @@ impl Drop for ProbeLease {
 }
 
 pub struct Engine {
+    #[cfg(windows)]
+    app_guards: privacy::AppGuards,
     rt: Handle,
     store: Store,
     state: Mutex<State>,
@@ -478,6 +483,8 @@ impl Engine {
         let custom_groups = store.load_custom_rule_groups();
         let (tx, rx) = mpsc::unbounded_channel();
         let engine = Arc::new(Self {
+            #[cfg(windows)]
+            app_guards: Default::default(),
             rt,
             store,
             subscription_commit: Mutex::new(()),
@@ -807,6 +814,11 @@ impl Engine {
     }
 
     fn push_log(&self, line: LogLine) {
+        #[cfg(windows)]
+        let line = match privacy::redact_log(&line.message) {
+            std::borrow::Cow::Borrowed(_) => line,
+            std::borrow::Cow::Owned(message) => LogLine::new(line.time, line.level, &message),
+        };
         let kept = self.with(|s| {
             if line.level >= LogLevel::Error && !line.message.starts_with("[app]") {
                 s.last_error = Some(line.message.clone());

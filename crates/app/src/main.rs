@@ -132,9 +132,12 @@ fn main() {
         }
         engine.startup();
         if smoke_test {
-            if std::env::var("BOXPILOT_SMOKE_PAGE").ok().as_deref() == Some("rules") {
-                state.update(cx, |s, cx| s.set_page(crate::state::Page::Rules, cx));
-            }
+            let page = match std::env::var("BOXPILOT_SMOKE_PAGE").as_deref() {
+                Ok("rules") => crate::state::Page::Rules,
+                Ok("settings") => crate::state::Page::Settings,
+                _ => crate::state::Page::Dashboard,
+            };
+            state.update(cx, |s, cx| s.set_page(page, cx));
             cx.spawn(async move |cx: &mut AsyncApp| {
                 cx.background_executor().timer(Duration::from_secs(4)).await;
                 cx.update(|cx| {

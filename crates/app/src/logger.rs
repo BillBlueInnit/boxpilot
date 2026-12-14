@@ -21,12 +21,15 @@ impl log::Log for FileLogger {
         if !self.enabled(record.metadata()) {
             return;
         }
+        let message = record.args().to_string();
+        #[cfg(windows)]
+        let message = boxpilot_core::engine::privacy::redact_log(&message);
         let line = format!(
             "{} {:<5} {}: {}\n",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             record.level(),
             record.target(),
-            record.args()
+            message
         );
         if cfg!(debug_assertions) {
             eprint!("{line}");
