@@ -51,6 +51,9 @@ impl Page {
 }
 
 pub const TREND_SAMPLES: usize = 60;
+// One point scrolls out, four feed the left edge of the spline, and one
+// retains the previous frame's scale as the window advances.
+const TREND_HISTORY: usize = TREND_SAMPLES + 6;
 
 #[derive(Default)]
 pub struct TrafficTrend {
@@ -60,12 +63,21 @@ pub struct TrafficTrend {
 
 impl TrafficTrend {
     fn push(&mut self, sample: Traffic) {
-        // An extra old point keeps the left boundary continuous during scrolling.
-        if self.samples.len() == TREND_SAMPLES + 1 {
+        if self.samples.len() == TREND_HISTORY {
             self.samples.pop_front();
         }
         self.samples.push_back(sample);
         self.updated = Some(std::time::Instant::now());
+    }
+
+    pub fn peak(&self) -> u64 {
+        self.samples
+            .iter()
+            .rev()
+            .take(TREND_SAMPLES)
+            .map(|s| s.up.max(s.down))
+            .max()
+            .unwrap_or(0)
     }
 }
 
@@ -335,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn traffic_plot_retains_one_extra_sample_for_scroll_continuity() {
+    fn traffic_plot_keeps_history_out_of_the_visible_peak() {
         let mut trend = TrafficTrend::default();
         for rate in 0..=100 {
             trend.push(Traffic {
@@ -343,9 +355,14 @@ mod tests {
                 down: rate * 2,
             });
         }
-        assert_eq!(trend.samples.len(), TREND_SAMPLES + 1);
-        assert_eq!(trend.samples.front().unwrap().up, 40);
+        assert_eq!(trend.samples.len(), TREND_HISTORY);
+        assert_eq!(
+            trend.samples.front().unwrap().up,
+            101 - TREND_HISTORY as u64
+        );
         assert_eq!(trend.samples.back().unwrap().down, 200);
+        trend.samples.front_mut().unwrap().up = 9000;
+        assert_eq!(trend.peak(), 200);
     }
 
     #[test]

@@ -307,8 +307,7 @@ impl DashboardPage {
     }
 
     fn chart(&self, cx: &App) -> impl IntoElement {
-        let samples = &self.state.read(cx).trend.samples;
-        let peak = samples.iter().map(|s| s.up.max(s.down)).max().unwrap_or(0);
+        let peak = self.state.read(cx).trend.peak();
         let (down, up) = (cx.theme().chart_1, cx.theme().chart_2);
         let t = cx.theme();
         card(cx)
@@ -729,26 +728,24 @@ impl Render for TrafficPlot {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit::canvas;
         let trend = &self.state.read(cx).trend;
-        let samples = trend.samples.clone();
+        let count = trend.samples.len();
         let updated = trend.updated;
-        let peak = samples.iter().map(|s| s.up.max(s.down)).max().unwrap_or(0);
-        // Use scale bands so a small new peak doesn't resize the entire trace.
-        let ceiling = peak
-            .max(64 * 1024)
-            .checked_next_power_of_two()
-            .unwrap_or(u64::MAX) as f32;
         let wave = wave_points(
-            &samples
+            &trend
+                .samples
                 .iter()
-                .map(|s| [s.down as f32 / ceiling, s.up as f32 / ceiling])
+                .map(|s| [s.down as f32, s.up as f32])
                 .collect::<Vec<_>>(),
         );
+        let previous = wave_ceiling(&wave[..wave.len().saturating_sub(SUBDIVISIONS)]);
+        let ceiling = wave_ceiling(&wave);
+        let moving = wave.iter().any(|(_, y)| y[0] > 0. || y[1] > 0.);
         let t = cx.theme();
         let (down, up) = (t.chart_1, t.chart_2);
         canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
-                if samples.len() < 2 {
+                if count < 2 {
                     return;
                 }
                 let phase = if cx.reduce_motion() {
@@ -757,9 +754,12 @@ impl Render for TrafficPlot {
                     updated.map_or(1.0, |at| at.elapsed().as_secs_f32().min(1.0))
                 };
                 let step = bounds.size.width / (crate::state::TREND_SAMPLES - 1) as f32;
-                let start = bounds.right() - step * (samples.len() as f32 - 2.0 + phase);
+                let start = bounds.right() - step * (count as f32 - 2.0 + phase);
                 let pad = dp(2.);
-                let height = bounds.size.height - pad * 2.;
+                // Rescale with the scroll, so a peak entering or leaving the
+                // window doesn't snap the entire trace to a new height.
+                let scale = previous * (1. - phase) + ceiling * phase;
+                let height = (bounds.size.height - pad * 2.) / scale;
                 // Continuous paths keep the overlap colour uniform across crossings.
                 for (channel, color) in [(1, up), (0, down)] {
                     paint_wave(
@@ -773,7 +773,7 @@ impl Render for TrafficPlot {
                         window,
                     );
                 }
-                if phase < 1.0 && peak > 0 {
+                if phase < 1.0 && moving {
                     window.request_animation_frame();
                 }
             },
@@ -782,46 +782,43 @@ impl Render for TrafficPlot {
     }
 }
 
-/// Monotone cubic Hermite interpolation. Adjacent intervals share their tangent;
-/// only turning points and plateaus get a horizontal tangent.
-fn tangent(left: f32, right: f32) -> f32 {
-    if left * right > 0. {
-        2. * left * right / (left + right)
-    } else {
-        0.
-    }
+type WavePoint = (f32, [f32; 2]);
+const SUBDIVISIONS: usize = 12;
+
+fn wave_ceiling(wave: &[WavePoint]) -> f32 {
+    wave.iter()
+        .rev()
+        .take(crate::state::TREND_SAMPLES * SUBDIVISIONS + 1)
+        .fold(64. * 1024., |max: f32, (_, y)| max.max(y[0]).max(y[1]))
+        * 1.15
 }
 
-type WavePoint = (f32, [f32; 2]);
-
+/// A short binomial filter followed by a uniform cubic B-spline. Each span
+/// depends only on samples already received, so new data cannot reshape an
+/// existing wave. The trend lags by two ticks; all numeric readings stay raw.
 fn wave_points(samples: &[[f32; 2]]) -> Vec<WavePoint> {
     let Some(&start) = samples.first() else {
         return Vec::new();
     };
-    let mut out = vec![(0., start)];
+    let mut out = Vec::with_capacity(1 + SUBDIVISIONS * (samples.len() - 1));
+    out.push((0., start));
+    let mut controls = [start; 4];
     for i in 1..samples.len() {
-        let a = samples[i - 1];
-        let b = samples[i];
-        let slopes = [0, 1].map(|c| {
-            let delta = b[c] - a[c];
-            let before = if i > 1 {
-                tangent(a[c] - samples[i - 2][c], delta)
-            } else {
-                delta
-            };
-            let after = samples
-                .get(i + 1)
-                .map_or(delta, |next| tangent(delta, next[c] - b[c]));
-            (before, after)
+        controls.rotate_left(1);
+        controls[3] = [0, 1].map(|c| {
+            (samples[i.saturating_sub(2)][c] + 2. * samples[i - 1][c] + samples[i][c]) * 0.25
         });
-        for k in 1..=8 {
-            let t = k as f32 / 8.;
+        let [a, b, c, d] = controls;
+        for k in 1..=SUBDIVISIONS {
+            let t = k as f32 / SUBDIVISIONS as f32;
             let u = 1. - t;
             let x = (i - 1) as f32 + t;
-            let value = [0, 1].map(|c| {
-                u * u * (1. + 2. * t) * a[c]
-                    + t * t * (3. - 2. * t) * b[c]
-                    + u * t * (u * slopes[c].0 - t * slopes[c].1)
+            let value = [0, 1].map(|ch| {
+                (u * u * u * a[ch]
+                    + (4. - 6. * t * t + 3. * t * t * t) * b[ch]
+                    + (4. - 6. * u * u + 3. * u * u * u) * c[ch]
+                    + t * t * t * d[ch])
+                    / 6.
             });
             out.push((x, value));
         }
@@ -867,19 +864,32 @@ mod wave_tests {
     use super::*;
 
     #[test]
-    fn monotone_spans_keep_samples_and_bounds_through_crossings() {
-        let samples = [[0.0, 0.9], [0.25, 0.6], [0.7, 0.4], [0.9, 0.5]];
+    fn burst_is_rounded_without_overshoot_or_channel_bleed() {
+        let mut samples = [[0., 0.5]; 12];
+        samples[3][0] = 1.;
         let points = wave_points(&samples);
-        assert_eq!(points.len(), 1 + 8 * (samples.len() - 1));
-        for &(x, y) in &points {
-            let i = (x.floor() as usize).min(samples.len() - 2);
-            for c in 0..2 {
-                let (a, b) = (samples[i][c], samples[i + 1][c]);
-                assert!(y[c] >= a.min(b) - 1e-6 && y[c] <= a.max(b) + 1e-6);
-            }
-        }
-        for (i, s) in samples.iter().enumerate() {
-            assert!(points.iter().any(|(x, y)| *x == i as f32 && y == s));
+        assert!(
+            points
+                .iter()
+                .all(|(_, y)| (0.0..0.5).contains(&y[0]) && (y[1] - 0.5).abs() < 1e-6)
+        );
+        assert!(points[5 * SUBDIVISIONS].1[0] > 0.4);
+        assert_eq!(points.last().unwrap().1[0], 0.);
+        let sum: f32 = points.iter().step_by(SUBDIVISIONS).map(|p| p.1[0]).sum();
+        assert!((sum - 1.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn appending_and_rolling_preserve_visible_history_and_scale() {
+        let samples: Vec<_> = (0..67)
+            .map(|i| [((i * 29) % 13) as f32 * 1e5, i as f32])
+            .collect();
+        let before = wave_points(&samples[..66]);
+        let after = wave_points(&samples[1..]);
+        let old = &after[..after.len() - SUBDIVISIONS];
+        assert_eq!(wave_ceiling(&before), wave_ceiling(old));
+        for i in 4 * SUBDIVISIONS..old.len() {
+            assert_eq!(before[i + SUBDIVISIONS].1, old[i].1);
         }
     }
 }

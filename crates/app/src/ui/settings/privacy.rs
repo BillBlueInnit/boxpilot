@@ -1,5 +1,6 @@
 use super::*;
 use crate::state::Page;
+use crate::ui::{cancel_button, toast};
 use boxpilot_core::engine::privacy::{DnsVerdict, Report};
 use gpui_kit::{AsyncApp, Div, PathPromptOptions, WeakEntity};
 use std::path::PathBuf;
@@ -9,9 +10,124 @@ pub(super) struct Panel {
     checking: bool,
     failed: bool,
     report: Option<Report>,
-    pending: Option<PathBuf>,
-    applying: bool,
-    error: Option<String>,
+}
+
+pub(in crate::ui) fn browse_app(window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let dialog = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: None,
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        if let Ok(Ok(Some(paths))) = dialog.await
+            && let Some(path) = paths.into_iter().next()
+        {
+            let _ = handle.update(cx, |_, window, cx| confirm_app(path, window, cx));
+        }
+    })
+    .detach();
+}
+
+pub(in crate::ui) fn confirm_app(path: PathBuf, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let path = path.clone();
+        dialog
+            .title(t!("privacy.guard"))
+            .w(dp(520.))
+            .child(
+                v_flex()
+                    .gap_3()
+                    .text_sm()
+                    .child(path.display().to_string())
+                    .child(t!("privacy.guard_desc"))
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("privacy.confirm")),
+                    ),
+            )
+            .footer(
+                DialogFooter::new().child(cancel_button()).child(
+                    btn("privacy-protect")
+                        .primary()
+                        .label(t!("privacy.enable"))
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            change_guard(path.clone(), true, window, cx);
+                        }),
+                ),
+            )
+    });
+}
+
+fn change_guard(path: PathBuf, enable: bool, window: &mut Window, cx: &mut App) {
+    let engine = AppState::engine(cx);
+    let handle = window.window_handle();
+    let task = engine.runtime().spawn_blocking({
+        let engine = engine.clone();
+        move || {
+            if enable {
+                engine.protect_app(&path)
+            } else {
+                engine.release_app(&path)
+            }
+        }
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
+        let _ = handle.update(cx, |_, window, cx| match result {
+            Ok(()) => {
+                AppState::global(cx).update(cx, |_, cx| cx.emit(Page::Settings));
+                if enable {
+                    toast::success(t!("privacy.enabled"), window, cx);
+                }
+            }
+            Err(e) => toast::error(t!("privacy.failed", e), window, cx),
+        });
+    })
+    .detach();
+}
+
+fn add_app_menu() -> impl IntoElement {
+    dropdown_popover(
+        "privacy-add",
+        gpui_kit::Anchor::TopRight,
+        btn("privacy-add")
+            .small()
+            .label(t!("privacy.add"))
+            .child(IconName::ChevronDown),
+        |popover, _, cx| {
+            vec![
+                dropdown_item(
+                    "privacy-browse",
+                    None,
+                    div()
+                        .whitespace_nowrap()
+                        .child(t!("privacy.browse"))
+                        .into_any_element(),
+                    popover.clone(),
+                    browse_app,
+                    cx,
+                ),
+                dropdown_item(
+                    "privacy-from-connections",
+                    None,
+                    div()
+                        .whitespace_nowrap()
+                        .child(t!("privacy.from_connections"))
+                        .into_any_element(),
+                    popover.clone(),
+                    |window, cx| {
+                        AppState::global(cx).update(cx, |s, cx| s.set_page(Page::Connections, cx));
+                        toast::info(t!("privacy.right_click"), window, cx);
+                    },
+                    cx,
+                ),
+            ]
+        },
+    )
 }
 
 impl SettingsPage {
@@ -34,57 +150,6 @@ impl SettingsPage {
                 this.privacy.checking = false;
                 this.privacy.failed = report.is_none();
                 this.privacy.report = report;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn choose_app(&mut self, cx: &mut Context<Self>) {
-        let dialog = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            if let Ok(Ok(Some(paths))) = dialog.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.privacy.pending = paths.into_iter().next();
-                    this.privacy.error = None;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn change_guard(&mut self, path: PathBuf, enable: bool, cx: &mut Context<Self>) {
-        if self.privacy.applying {
-            return;
-        }
-        let engine = self.state.read(cx).engine.clone();
-        self.privacy.applying = true;
-        self.privacy.error = None;
-        cx.notify();
-        let task = engine.runtime().spawn_blocking({
-            let engine = engine.clone();
-            move || {
-                if enable {
-                    engine.protect_app(&path)
-                } else {
-                    engine.release_app(&path)
-                }
-            }
-        });
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
-            let _ = this.update(cx, |this, cx| {
-                this.privacy.applying = false;
-                match result {
-                    Ok(()) => this.privacy.pending = None,
-                    Err(e) => this.privacy.error = Some(t!("privacy.failed", e)),
-                }
                 cx.notify();
             });
         })
@@ -202,50 +267,9 @@ impl SettingsPage {
             .child(setting_row(
                 t!("privacy.guard"),
                 Some(t!("privacy.guard_desc")),
-                btn("privacy-pick")
-                    .small()
-                    .label(t!("privacy.pick"))
-                    .disabled(panel.applying || panel.pending.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_app(cx))),
+                add_app_menu(),
                 cx,
             ))
-            .when_some(panel.pending.clone(), |d, path| {
-                d.child(div().text_sm().child(path.display().to_string()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(t!("privacy.confirm")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                btn("privacy-cancel")
-                                    .small()
-                                    .label(t!("btn.cancel"))
-                                    .disabled(panel.applying)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.privacy.pending = None;
-                                        this.privacy.error = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                btn("privacy-protect")
-                                    .small()
-                                    .primary()
-                                    .label(t!("privacy.enable"))
-                                    .disabled(panel.applying)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.change_guard(path.clone(), true, cx)
-                                    })),
-                            ),
-                    )
-            })
-            .when_some(panel.error.clone(), |d, e| {
-                d.child(div().text_sm().text_color(danger).child(e))
-            })
             .children(
                 engine
                     .protected_apps()
@@ -259,13 +283,12 @@ impl SettingsPage {
                             btn(("privacy-release", i))
                                 .small()
                                 .label(t!("privacy.release"))
-                                .disabled(panel.applying)
-                                .on_click(cx.listener({
+                                .on_click({
                                     let selected = path.clone();
-                                    move |this, _, _, cx| {
-                                        this.change_guard(selected.clone(), false, cx)
+                                    move |_, window, cx| {
+                                        change_guard(selected.clone(), false, window, cx)
                                     }
-                                })),
+                                }),
                             cx,
                         )
                     }),

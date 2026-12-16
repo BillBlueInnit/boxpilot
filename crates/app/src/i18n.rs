@@ -298,8 +298,62 @@ static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
-        "privacy.pick",
-        ["Choose EXE", "选择程序", "選取程式", "Выбрать EXE"],
+        "privacy.add",
+        ["Add app", "添加应用", "新增應用程式", "Добавить приложение"],
+    ),
+    (
+        "privacy.browse",
+        [
+            "Browse files…",
+            "浏览本地程序…",
+            "瀏覽本機程式…",
+            "Выбрать файл…",
+        ],
+    ),
+    (
+        "privacy.from_connections",
+        [
+            "From Connections…",
+            "从连接中选择…",
+            "從連線中選取…",
+            "Из подключений…",
+        ],
+    ),
+    (
+        "privacy.right_click",
+        [
+            "Right-click a connection to block direct access for its app.",
+            "右键点击一条连接，选择“禁止此应用直连”。",
+            "右鍵點選一條連線，選擇「禁止此應用程式直連」。",
+            "Щёлкните правой кнопкой по подключению, чтобы запретить приложению прямой доступ.",
+        ],
+    ),
+    (
+        "privacy.block_app",
+        [
+            "Block direct access for this app…",
+            "禁止此应用直连…",
+            "禁止此應用程式直連…",
+            "Запретить приложению прямой доступ…",
+        ],
+    ),
+    (
+        "privacy.browse_missing",
+        [
+            "Block direct access · Browse for missing app path…",
+            "禁止应用直连 · 未获取路径，手动选择…",
+            "禁止應用程式直連 · 未取得路徑，手動選取…",
+            "Запретить прямой доступ · Указать путь к приложению…",
+        ],
+    ),
+    (
+        "privacy.enabled",
+        [
+            "Protection enabled. Restart the app. Manage protection in Settings.",
+            "已启用保护，请重启所选应用。可在设置中解除保护。",
+            "已啟用保護，請重新啟動所選程式。可在設定中解除保護。",
+            "Защита включена. Перезапустите приложение. Отключить защиту можно в настройках.",
+        ],
     ),
     (
         "privacy.confirm",
@@ -714,6 +768,41 @@ static TABLE: &[(&str, [&str; 4])] = &[
     (
         "auto.region_any",
         ["All regions", "全部地区", "全部地區", "Все регионы"],
+    ),
+    (
+        "auto.exclude_short",
+        ["Exclude", "排除", "排除", "Исключить"],
+    ),
+    (
+        "auto.exclude",
+        [
+            "Exclude from auto selection in this group",
+            "从本组自动选择中排除",
+            "從此群組的自動選擇中排除",
+            "Исключить из автовыбора в этой группе",
+        ],
+    ),
+    (
+        "auto.include",
+        [
+            "Include in auto selection again",
+            "恢复参与本组自动选择",
+            "恢復參與此群組的自動選擇",
+            "Вернуть в автовыбор",
+        ],
+    ),
+    (
+        "auto.excluded",
+        ["Excluded", "已排除", "已排除", "Исключён"],
+    ),
+    (
+        "auto.last",
+        [
+            "Keep at least one node available for auto selection.",
+            "请至少保留一个节点参与自动选择。",
+            "請至少保留一個節點參與自動選擇。",
+            "Оставьте хотя бы один узел для автовыбора.",
+        ],
     ),
     (
         "auto.quickest_hint",

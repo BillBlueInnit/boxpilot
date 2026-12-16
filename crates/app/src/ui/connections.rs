@@ -60,6 +60,16 @@ fn laid_out_widths(mut widths: [f32; COLUMNS], viewport: f32) -> ([f32; COLUMNS]
     (widths, total.max(viewport))
 }
 
+// While the first snapshot is pending (or the filter is empty), there
+// are no rows to scroll. Keep the empty state in the list's entire slot.
+fn horizontal_thumb(rows: usize, viewport: f32, total: f32) -> Option<(f32, f32)> {
+    if rows == 0 || total <= viewport || viewport <= 0. {
+        return None;
+    }
+    let thumb = (viewport * viewport / total).max(40.).min(viewport);
+    Some((thumb, (total - viewport) / (viewport - thumb).max(1.)))
+}
+
 /// Resizes column `index` by `dx` (in `dp`) starting from materialized
 /// `start` widths (`total >= viewport`). Columns to the left of `index` never
 /// move: shrinking past `viewport` gives the freed room to the right neighbor
@@ -339,6 +349,25 @@ fn add_rule(engine: &Arc<Engine>, rule: &str, window: &mut Window, cx: &mut App)
     }
 }
 
+#[cfg(windows)]
+fn connection_exe(c: &Connection) -> Option<std::path::PathBuf> {
+    use std::path::{Component, Path, Prefix};
+    // Never resolve a bare process name against BoxPilot's working directory
+    // or let a remote share trigger a filesystem lookup from the menu.
+    [&c.metadata.process_path, &c.metadata.process]
+        .into_iter()
+        .find_map(|raw| {
+            let path = Path::new(raw.trim());
+            (path.is_absolute()
+                && matches!(path.components().next(), Some(Component::Prefix(p))
+                if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+            .then(|| path.to_owned())
+        })
+}
+
 /// Right-click on a connection: always route what it matches one way, by
 /// site, host, process or (without a host) address.
 fn connection_menu(
@@ -422,6 +451,25 @@ fn connection_menu(
                 sub
             },
         );
+    }
+    #[cfg(windows)]
+    {
+        use super::settings::privacy;
+        let path = connection_exe(c);
+        let label = if path.is_some() {
+            t!("privacy.block_app")
+        } else {
+            t!("privacy.browse_missing")
+        };
+        menu = menu
+            .separator()
+            .item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                if let Some(path) = &path {
+                    privacy::confirm_app(path.clone(), window, cx);
+                } else {
+                    privacy::browse_app(window, cx);
+                }
+            }));
     }
     let target = c.target();
     let (id, e_close) = (c.id.clone(), engine.clone());
@@ -653,9 +701,7 @@ impl Render for ConnectionsPage {
             .child(div().w(dp(CLOSE)).flex_none());
 
         // A scrollbar along the bottom when the columns outgrow the card.
-        let bar = (max_offset > 0.0).then(|| {
-            let thumb = (viewport * viewport / total).max(40.0);
-            let ratio = max_offset / (viewport - thumb).max(1.0);
+        let bar = horizontal_thumb(row_count, viewport, total).map(|(thumb, ratio)| {
             let this = this.clone();
             div().flex_none().relative().h(dp(12.)).w_full().child(
                 div()
@@ -801,13 +847,17 @@ impl Render for ConnectionsPage {
                             .child(header_row),
                     )
                     .when(row_count == 0, |d| {
-                        d.child(empty_state(
-                            extra_icon(Lucide::Cable),
-                            t!("conn.none"),
-                            t!("conn.none_hint"),
-                            None,
-                            cx,
-                        ))
+                        d.child(
+                            empty_state(
+                                extra_icon(Lucide::Cable),
+                                t!("conn.none"),
+                                t!("conn.none_hint"),
+                                None,
+                                cx,
+                            )
+                            .flex_1()
+                            .min_h_0(),
+                        )
                     })
                     .when(row_count > 0, |d| {
                         d.child(
@@ -830,6 +880,41 @@ impl Render for ConnectionsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn horizontal_scroll_waits_for_rows_and_overflow() {
+        assert_eq!(horizontal_thumb(0, 800., 1200.), None);
+        assert_eq!(horizontal_thumb(1, 800., 800.), None);
+        let (thumb, ratio) = horizontal_thumb(1, 800., 1200.).unwrap();
+        assert!((thumb + 400. / ratio - 800.).abs() < 0.001);
+        assert_eq!(horizontal_thumb(0, 800., 1200.), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn protection_needs_an_absolute_local_executable() {
+        let mut c: Connection = serde_json::from_str(r#"{"id":"1"}"#).unwrap();
+        for raw in [
+            "",
+            "same.exe",
+            r"C:relative.exe",
+            r"\\server\share\app.exe",
+            r"C:\Temp\x.txt",
+        ] {
+            c.metadata.process_path = raw.to_owned();
+            assert!(connection_exe(&c).is_none());
+        }
+        c.metadata.process = r"D:\Apps\My App.EXE".to_owned();
+        assert_eq!(
+            connection_exe(&c).unwrap(),
+            std::path::Path::new(&c.metadata.process)
+        );
+        c.metadata.process_path = r"C:\Apps\app.exe".to_owned();
+        assert_eq!(
+            connection_exe(&c).unwrap(),
+            std::path::Path::new(&c.metadata.process_path)
+        );
+    }
 
     #[test]
     fn dragging_middle_divider_left_never_moves_columns_to_its_left() {

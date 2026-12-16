@@ -119,6 +119,7 @@ impl ProxiesPage {
         idx: usize,
         member: &ProxyMember,
         groups: &[ProxyGroup],
+        excluded: Option<bool>,
         cx: &App,
     ) -> impl IntoElement {
         let engine = self.state.read(cx).engine.clone();
@@ -277,11 +278,55 @@ impl ProxiesPage {
                             }),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.muted_foreground)
-                            .truncate()
-                            .child(subtitle),
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(t.muted_foreground)
+                                    .truncate()
+                                    .child(subtitle),
+                            )
+                            .when_some(excluded.filter(|_| measurable), |d, excluded| {
+                                let tag = group.name.clone();
+                                let hint = if excluded {
+                                    t!("auto.include")
+                                } else {
+                                    t!("auto.exclude")
+                                };
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .when(!excluded, |d| {
+                                            d.opacity(0.)
+                                                .group_hover("node-card", |s| s.opacity(1.))
+                                        })
+                                        .child(hinted_button(id("exclude"), hint, |b| {
+                                            b.xsmall()
+                                                .ghost()
+                                                .label(if excluded {
+                                                    t!("auto.excluded")
+                                                } else {
+                                                    t!("auto.exclude_short")
+                                                })
+                                                .on_click(move |_, window, cx| {
+                                                    cx.stop_propagation();
+                                                    if !engine
+                                                        .set_auto_excluded(&tag, &name, !excluded)
+                                                    {
+                                                        super::toast::warning(
+                                                            t!("auto.last"),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                })
+                                        })),
+                                )
+                            }),
                     )
                     .child(div().flex_1())
                     .when(measurable, |d| d.child(metrics)),
@@ -328,7 +373,7 @@ fn pick_line(
         vec![(t!("auto.region_any").into(), String::new())];
     regions.extend(
         engine
-            .country_counts()
+            .country_counts_for(&group.name)
             .into_iter()
             .map(|(code, n)| (SharedString::from(format!("{code} · {n}")), code)),
     );
@@ -496,6 +541,7 @@ impl Render for ProxiesPage {
             .map(|(_, m)| m.name.clone())
             .collect();
         let tabs = self.group_tabs(&groups, &current, cx).into_any_element();
+        let excluded = engine.auto_exclusions(&group.name);
         let t = cx.theme();
 
         let actions = vec![
@@ -695,10 +741,14 @@ impl Render for ProxiesPage {
                 .grid_cols(cols)
                 .gap_3()
                 .children(members.iter().map(|(i, m)| {
-                    div()
-                        .min_w_0()
-                        .h_full()
-                        .child(self.node_card(&group, *i, m, &groups, cx))
+                    div().min_w_0().h_full().child(self.node_card(
+                        &group,
+                        *i,
+                        m,
+                        &groups,
+                        excluded.as_ref().map(|nodes| nodes.contains(&m.name)),
+                        cx,
+                    ))
                 })),
         )
         .into_any_element()

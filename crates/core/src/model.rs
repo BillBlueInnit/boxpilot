@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -311,6 +313,10 @@ pub struct Settings {
     pub auto_strategy: AutoStrategy,
     /// Country code the Auto group is limited to; empty for every node.
     pub auto_region: String,
+    /// Automatic selection only. Keys identify groups even when renamed;
+    /// values are the leaf node tags seen by the core.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub auto_excluded: BTreeMap<String, BTreeSet<String>>,
     /// Prefix prepended to GitHub download URLs, e.g. `https://ghfast.top/`.
     pub github_mirror: String,
     pub core_prerelease: bool,
@@ -407,6 +413,7 @@ impl Default for Settings {
             auto_test_nodes: true,
             auto_strategy: AutoStrategy::Quickest,
             auto_region: String::new(),
+            auto_excluded: BTreeMap::new(),
             github_mirror: String::new(),
             core_prerelease: false,
             sub_user_agent: "clash.meta".into(),

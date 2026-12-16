@@ -26,7 +26,7 @@ use crate::state::AppState;
 use crate::t;
 
 #[cfg(windows)]
-mod privacy;
+pub(super) mod privacy;
 
 type Getter = fn(&Settings) -> String;
 type Setter = fn(&mut Settings, &str) -> Result<(), &'static str>;

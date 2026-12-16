@@ -2,7 +2,7 @@
 //! Tokio runtime. The UI reads state through getters and is told about changes
 //! through [`Event`]s.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -248,10 +248,44 @@ pub struct UpdateInfo {
 }
 
 /// A group BoxPilot picks the node for.
+#[derive(PartialEq, Eq)]
 struct Picker {
     tag: String,
+    key: String,
     strategy: AutoStrategy,
     region: String,
+    excluded: BTreeSet<String>,
+}
+
+impl State {
+    fn picker(&self, tag: &str) -> Option<Picker> {
+        let (key, strategy, region) = if tag == crate::config::TAG_AUTO {
+            (
+                "auto".into(),
+                self.settings.auto_strategy,
+                &self.settings.auto_region,
+            )
+        } else if let Some(id) = self.meta.custom_rule_groups.get(tag) {
+            let group = self.custom_groups.iter().find(|g| g.id == *id)?;
+            (format!("custom:{id}"), group.pick?, &group.region)
+        } else {
+            let id = self.meta.rule_groups.get(tag)?;
+            let group = self.providers.iter().find(|g| g.id == *id)?;
+            (format!("rule:{id}"), group.pick?, &group.region)
+        };
+        Some(Picker {
+            tag: tag.to_owned(),
+            excluded: self
+                .settings
+                .auto_excluded
+                .get(&key)
+                .cloned()
+                .unwrap_or_default(),
+            key,
+            strategy,
+            region: region.clone(),
+        })
+    }
 }
 
 #[derive(Default, Clone)]
@@ -1950,6 +1984,7 @@ impl Engine {
         self.emit(Event::Settings);
         if old.auto_strategy != new.auto_strategy
             || old.auto_region != new.auto_region
+            || old.auto_excluded != new.auto_excluded
             || old.auto_test_nodes != new.auto_test_nodes
             || old.urltest_interval_min != new.urltest_interval_min
         {
@@ -3803,11 +3838,61 @@ impl Engine {
 
     // -------------------------------------------------------------- auto group
 
+    /// None for manual selectors. Excluding a node leaves it available to
+    /// every other group and to explicit manual selection.
+    pub fn auto_exclusions(&self, tag: &str) -> Option<BTreeSet<String>> {
+        self.with(|st| st.picker(tag).map(|p| p.excluded))
+    }
+
+    /// Refuse to exclude the last leaf, even when the UI is filtering cards.
+    pub fn set_auto_excluded(self: &Arc<Self>, tag: &str, node: &str, exclude: bool) -> bool {
+        let mut allowed = false;
+        self.update_settings(|s| {
+            let key = self.with(|st| {
+                let picker = st.picker(tag)?;
+                let group = st.groups.iter().find(|g| g.name == tag)?;
+                let mut leaves = group
+                    .members
+                    .iter()
+                    .filter(|m| !m.is_group && m.name != "direct");
+                if !leaves.clone().any(|m| m.name == node)
+                    || (exclude
+                        && !leaves.any(|m| m.name != node && !picker.excluded.contains(&m.name)))
+                {
+                    return None;
+                }
+                Some(picker.key)
+            });
+            let Some(key) = key else { return };
+            allowed = true;
+            if exclude {
+                s.auto_excluded
+                    .entry(key)
+                    .or_default()
+                    .insert(node.to_owned());
+            } else if let Some(nodes) = s.auto_excluded.get_mut(&key) {
+                nodes.remove(node);
+                if nodes.is_empty() {
+                    s.auto_excluded.remove(&key);
+                }
+            }
+        });
+        allowed
+    }
+
     /// Countries among the nodes, most nodes first, for the region filter.
     pub fn country_counts(&self) -> Vec<(String, usize)> {
+        self.country_counts_for("")
+    }
+
+    pub fn country_counts_for(&self, tag: &str) -> Vec<(String, usize)> {
         let mut counts: Vec<(String, usize)> = self.with(|s| {
+            let excluded = s.picker(tag).map(|p| p.excluded).unwrap_or_default();
             let mut m: HashMap<String, usize> = HashMap::new();
-            for c in s.countries.values() {
+            for (node, c) in &s.countries {
+                if excluded.contains(node) {
+                    continue;
+                }
                 *m.entry(c.code.clone()).or_default() += 1;
             }
             m.into_iter().collect()
@@ -3829,13 +3914,40 @@ impl Engine {
             let s = self.settings();
             let mut wait = Duration::from_secs(600);
             if self.status().is_running() {
-                let members = self.auto_members().await;
+                let proxies = self.api().proxies().await.unwrap_or_default();
+                let members = proxies
+                    .get(crate::config::TAG_AUTO)
+                    .and_then(|p| p.all.clone())
+                    .unwrap_or_default();
                 if !members.is_empty() {
-                    let pickers = self.pickers(&s);
+                    let pickers = self.pickers();
+                    // Don't keep using an excluded node during a long speed
+                    // test or when every latency probe times out.
+                    for p in &pickers {
+                        let current = proxies.get(&p.tag).and_then(|g| g.now.as_ref());
+                        if current.is_some_and(|n| p.excluded.contains(n)) {
+                            last_bandwidth.remove(&p.tag);
+                            if let Some(next) = self.auto_candidates(&members, p).first()
+                                && self.picker_current(p)
+                            {
+                                if let Err(e) = self.api().select(&p.tag, next).await {
+                                    self.notice(
+                                        NoticeKind::Error,
+                                        Msg::new("notice.select_failed")
+                                            .arg(next)
+                                            .arg(format!("{e:#}")),
+                                    );
+                                } else {
+                                    let _ = self.refresh_proxies_async().await;
+                                }
+                            }
+                        }
+                    }
+                    drop(proxies);
                     let candidates = || {
                         let mut all: Vec<String> = Vec::new();
                         for p in &pickers {
-                            for c in self.auto_candidates(&members, &p.region) {
+                            for c in self.auto_candidates(&members, p) {
                                 if !all.contains(&c) {
                                     all.push(c);
                                 }
@@ -3855,7 +3967,9 @@ impl Engine {
                     } else {
                         let mut alive = true;
                         for p in &pickers {
-                            alive &= self.auto_current_alive(&p.tag, &members).await;
+                            alive &= self
+                                .auto_current_alive(&p.tag, &self.auto_candidates(&members, p))
+                                .await;
                         }
                         if !alive {
                             self.measure_delays(candidates()).await;
@@ -3883,59 +3997,30 @@ impl Engine {
     }
 
     /// The groups BoxPilot picks for: Auto, then each custom rule group and rule-set group set to pick.
-    fn pickers(&self, s: &Settings) -> Vec<Picker> {
-        let mut out = vec![Picker {
-            tag: crate::config::TAG_AUTO.into(),
-            strategy: s.auto_strategy,
-            region: s.auto_region.clone(),
-        }];
+    fn pickers(&self) -> Vec<Picker> {
         self.with(|st| {
-            for (tag, id) in &st.meta.custom_rule_groups {
-                if let Some(g) = st.custom_groups.iter().find(|g| g.id == *id)
-                    && let Some(strategy) = g.pick
-                {
-                    out.push(Picker {
-                        tag: tag.clone(),
-                        strategy,
-                        region: g.region.clone(),
-                    });
-                }
-            }
-            for (tag, id) in &st.meta.rule_groups {
-                if let Some(p) = st.providers.iter().find(|p| p.id == *id)
-                    && let Some(strategy) = p.pick
-                {
-                    out.push(Picker {
-                        tag: tag.clone(),
-                        strategy,
-                        region: p.region.clone(),
-                    });
-                }
-            }
-        });
-        out
+            std::iter::once(crate::config::TAG_AUTO)
+                .chain(st.meta.custom_rule_groups.keys().map(String::as_str))
+                .chain(st.meta.rule_groups.keys().map(String::as_str))
+                .filter_map(|tag| st.picker(tag))
+                .collect()
+        })
     }
 
-    /// Every node Auto can use (its selector holds them all).
-    async fn auto_members(&self) -> Vec<String> {
-        self.api()
-            .proxies()
-            .await
-            .ok()
-            .and_then(|p| p.get(crate::config::TAG_AUTO).and_then(|g| g.all.clone()))
-            .unwrap_or_default()
+    fn picker_current(&self, picker: &Picker) -> bool {
+        self.with(|st| st.picker(&picker.tag).as_ref() == Some(picker))
     }
 
-    /// The members in the chosen region, in list order; all of them when the
-    /// region has none (yet).
-    fn auto_candidates(&self, members: &[String], region: &str) -> Vec<String> {
-        let region = region.trim();
+    /// The regional fallback must never bring excluded nodes back.
+    fn auto_candidates(&self, members: &[String], picker: &Picker) -> Vec<String> {
+        let region = picker.region.trim();
+        let allowed = members.iter().filter(|n| !picker.excluded.contains(*n));
         if region.is_empty() {
-            return members.to_vec();
+            return allowed.cloned().collect();
         }
         let picked: Vec<String> = self.with(|st| {
-            members
-                .iter()
+            allowed
+                .clone()
                 .filter(|m| {
                     st.countries
                         .get(*m)
@@ -3945,7 +4030,7 @@ impl Engine {
                 .collect()
         });
         if picked.is_empty() {
-            members.to_vec()
+            allowed.cloned().collect()
         } else {
             picked
         }
@@ -3984,7 +4069,7 @@ impl Engine {
         last_bandwidth: Option<Instant>,
     ) -> Option<Instant> {
         let api = self.api();
-        let candidates = self.auto_candidates(members, &picker.region);
+        let candidates = self.auto_candidates(members, picker);
         let now = api
             .proxies()
             .await
@@ -4029,6 +4114,9 @@ impl Engine {
                         ranked.sort_by_key(|(_, d)| *d);
                         let mut fastest: Option<(String, u64)> = None;
                         for (m, _) in ranked.iter().take(3) {
+                            if !self.picker_current(picker) {
+                                return None;
+                            }
                             let r = self.speed_test_one(m, speed::AUTO_BYTES).await;
                             self.with(|st| {
                                 st.speeds.insert(m.clone(), r);
@@ -4048,6 +4136,10 @@ impl Engine {
                 }
             }
         };
+        // A test may have been in flight when the user changed this group.
+        if !self.picker_current(picker) {
+            return None;
+        }
         if now.as_deref() != Some(pick.as_str()) && api.select(&picker.tag, &pick).await.is_ok() {
             self.log_app(
                 LogLevel::Info,
@@ -4980,6 +5072,128 @@ mod tests {
             now: now.into(),
             members: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn exclusions_are_durable_and_scoped_to_the_automatic_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            Engine::with_paths(Handle::current(), Paths::at(dir.path().to_owned()))
+                .unwrap()
+                .0
+        };
+        let members = vec![
+            "US-local".to_string(),
+            "US-other".to_string(),
+            "JP".to_string(),
+        ];
+        let install = |engine: &Engine, tag: &str| {
+            engine.with(|st| {
+                st.meta.rule_groups.insert(tag.into(), "stable-id".into());
+                st.providers = vec![RuleProvider {
+                    id: "stable-id".into(),
+                    region: "US".into(),
+                    pick: Some(AutoStrategy::Bandwidth),
+                    ..Default::default()
+                }];
+                let mut g = group(tag, &members[0]);
+                for name in &members {
+                    g.members.push(ProxyMember {
+                        name: name.clone(),
+                        protocol: "ss".into(),
+                        is_group: false,
+                    });
+                    st.countries.insert(
+                        name.clone(),
+                        geo::Country {
+                            code: name[..2].into(),
+                            origin: geo::Origin::Name,
+                        },
+                    );
+                }
+                for (name, is_group) in [("direct", false), ("Proxy", true)] {
+                    g.members.push(ProxyMember {
+                        name: name.into(),
+                        protocol: String::new(),
+                        is_group,
+                    });
+                }
+                st.groups = vec![g];
+            })
+        };
+        let engine = open();
+        install(&engine, "AI");
+        let old = engine.with(|st| st.picker("AI").unwrap());
+        assert!(!engine.set_auto_excluded("AI", "Proxy", true));
+        assert!(!engine.set_auto_excluded("AI", "direct", true));
+        assert!(engine.set_auto_excluded("AI", &members[0], true));
+        assert!(!engine.picker_current(&old));
+        drop(engine);
+
+        let engine = open();
+        install(&engine, "Renamed");
+        let pick = || engine.with(|st| st.picker("Renamed").unwrap());
+        assert_eq!(engine.auto_candidates(&members, &pick()), ["US-other"]);
+        assert_eq!(
+            engine.country_counts_for("Renamed"),
+            [("JP".to_owned(), 1), ("US".to_owned(), 1)]
+        );
+        let global = engine.with(|st| st.picker(crate::config::TAG_AUTO).unwrap());
+        assert_eq!(engine.auto_candidates(&members, &global), members);
+        assert!(engine.set_auto_excluded("Renamed", &members[1], true));
+        // The region is now empty. Fallback must still respect both exclusions.
+        assert_eq!(engine.auto_candidates(&members, &pick()), ["JP"]);
+        assert!(!engine.set_auto_excluded("Renamed", "JP", true));
+        assert!(engine.auto_candidates(&members[..2], &pick()).is_empty());
+        engine.with(|st| st.providers[0].pick = None);
+        assert!(engine.auto_exclusions("Renamed").is_none());
+        engine.with(|st| st.providers[0].pick = Some(AutoStrategy::Ordered));
+        assert!(engine.set_auto_excluded("Renamed", &members[0], false));
+        assert_eq!(engine.auto_candidates(&members, &pick()), ["US-local"]);
+        assert!(engine.set_auto_excluded("Renamed", &members[1], false));
+        assert!(engine.store.load_settings().auto_excluded.is_empty());
+    }
+
+    #[tokio::test]
+    async fn bandwidth_picker_leaves_excluded_node_before_any_probes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, _rx) =
+            Engine::with_paths(Handle::current(), Paths::at(dir.path().into())).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        engine.with(|s| {
+            s.status = CoreStatus::Running;
+            s.settings.clash_api_port = listener.local_addr().unwrap().port();
+            s.settings
+                .auto_excluded
+                .insert("rule:test".into(), BTreeSet::from(["local".into()]));
+            s.meta.rule_groups.insert("AI".into(), "test".into());
+            s.providers = vec![RuleProvider {
+                id: "test".into(),
+                pick: Some(AutoStrategy::Bandwidth),
+                ..Default::default()
+            }];
+        });
+        let task = tokio::spawn(engine.auto_loop());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let len = stream.read(&mut request).await.unwrap();
+            assert!(request[..len].starts_with(b"GET /proxies "));
+            let body = r#"{"proxies":{"Auto":{"type":"Selector","name":"Auto","all":["local","other"]},"AI":{"type":"Selector","name":"AI","now":"local"}}}"#;
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut n = 0;
+            while !request[..n].ends_with(b"}") {
+                let read = stream.read(&mut request[n..]).await.unwrap();
+                assert!(read > 0);
+                n += read;
+            }
+            let (headers, json) = std::str::from_utf8(&request[..n]).unwrap().split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("PUT /proxies/AI "));
+            assert_eq!(serde_json::from_str::<Value>(json).unwrap()["name"], "other");
+            task.abort();
+        }).await.unwrap();
     }
 
     #[test]
