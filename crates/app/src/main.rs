@@ -130,7 +130,7 @@ fn main() {
         if !(start_hidden && ui::lightweight(&settings)) {
             ui::open_main_window(cx, !start_hidden);
         }
-        engine.startup();
+        engine.startup_with_login(autostart && !smoke_test);
         if smoke_test {
             let page = match std::env::var("BOXPILOT_SMOKE_PAGE").as_deref() {
                 Ok("rules") => crate::state::Page::Rules,

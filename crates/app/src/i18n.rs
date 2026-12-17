@@ -1986,6 +1986,24 @@ static TABLE: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "set.clear_proxy_login",
+        [
+            "Disable manual proxy at login",
+            "开机启动时关闭手动代理",
+            "開機啟動時關閉手動代理",
+            "Отключать ручной прокси при входе",
+        ],
+    ),
+    (
+        "set.clear_proxy_login_desc",
+        [
+            "On automatic launch only, turn off the Windows manual proxy, even if set by another app. BoxPilot can turn it back on when connected.",
+            "仅自动启动时先关闭 Windows 手动代理，包括其他应用设置的代理。连接后仍按 BoxPilot 的设置启用。",
+            "僅在自動啟動時先關閉 Windows 手動代理，包括其他應用程式設定的代理。連線後仍依 BoxPilot 的設定啟用。",
+            "Только при автозапуске отключает ручной прокси Windows, в том числе заданный другими программами. При подключении BoxPilot может включить его снова.",
+        ],
+    ),
+    (
         "set.run_admin",
         [
             "Run as administrator",

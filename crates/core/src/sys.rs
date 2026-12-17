@@ -71,7 +71,11 @@ mod imp {
 
     include!("sys/proxy_windows.rs");
 
-    fn notify_wininet() {
+    #[cfg(test)]
+    pub(super) fn notify_wininet() {} // Isolated registry tests must not broadcast OS changes.
+
+    #[cfg(not(test))]
+    pub(super) fn notify_wininet() {
         use windows_sys::Win32::Networking::WinInet::{
             INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, InternetSetOptionW,
         };
