@@ -895,6 +895,11 @@ impl Engine {
     /// Runs once after the UI is up: cleans stale state, auto-starts the core,
     /// refreshes subscriptions flagged "update on start" and starts the scheduler.
     pub fn startup(self: &Arc<Self>) {
+        self.startup_with_login(false);
+    }
+
+    /// The desktop app passes true only for its registered --autostart invocation.
+    pub fn startup_with_login(self: &Arc<Self>, from_login: bool) {
         // App self-updates replace the executable; the mobile apps update through their stores.
         if self.host.is_none() {
             self.rt.spawn(self.clone().update_loop());
@@ -905,7 +910,7 @@ impl Engine {
         self.rt.spawn(async move {
             let s = this.settings();
             if this.host.is_none() {
-                this.clean_up_after_crash();
+                this.clean_up_after_crash(from_login, &s);
             }
             if this.host.is_none() && s.launch_at_login {
                 this.apply_launch_at_login(true);
@@ -951,7 +956,7 @@ impl Engine {
     }
 
     /// Desktop: what a crashed session left behind.
-    fn clean_up_after_crash(&self) {
+    fn clean_up_after_crash(&self, from_login: bool, settings: &Settings) {
         // A core from a crashed session would hold the ports; stop it.
         if let Some(pid) = std::fs::read_to_string(self.pid_file())
             .ok()
@@ -968,9 +973,16 @@ impl Engine {
                 format!("could not recover previous core: {err:#}"),
             );
         }
-        // A marker means we set the system proxy and did not get to restore it
-        // (crash or power loss). Only then is it safe to clear it.
-        self.clear_sysproxy();
+        // Restore any owned changes first; only the explicit Windows login
+        // preference may then disable a proxy we did not install.
+        if let Err(e) =
+            sys::proxy::restore_at_startup(&self.sysproxy_marker(), from_login, settings)
+        {
+            self.notice(
+                NoticeKind::Error,
+                Msg::new("notice.sysproxy_failed").arg(format!("{e:#}")),
+            );
+        }
         // Likewise the DNS settings TUN took over on macOS.
         self.restore_dns();
     }
@@ -1770,24 +1782,23 @@ impl Engine {
         if self.host.is_some() {
             return;
         }
-        let (enabled, port, bypass, running) = self.with(|s| {
-            (
-                s.settings.system_proxy,
-                s.settings.mixed_port,
-                s.settings.sysproxy_bypass.clone(),
-                s.status.is_running(),
-            )
-        });
-        if enabled && running {
-            let server = format!("127.0.0.1:{port}");
-            if let Err(e) = sys::proxy::apply(&self.sysproxy_marker(), &server, &bypass) {
-                self.notice(
-                    NoticeKind::Error,
-                    Msg::new("notice.sysproxy_failed").arg(format!("{e:#}")),
-                );
-            }
-        } else {
-            self.clear_sysproxy();
+        if let Err(e) = sys::proxy::reconcile(&self.sysproxy_marker(), || {
+            self.with(|s| {
+                (s.settings.system_proxy
+                    && s.status.is_running()
+                    && self.active.load(Ordering::SeqCst) != 0)
+                    .then(|| {
+                        (
+                            format!("127.0.0.1:{}", s.settings.mixed_port),
+                            s.settings.sysproxy_bypass.clone(),
+                        )
+                    })
+            })
+        }) {
+            self.notice(
+                NoticeKind::Error,
+                Msg::new("notice.sysproxy_failed").arg(format!("{e:#}")),
+            );
         }
     }
 
@@ -2004,6 +2015,10 @@ impl Engine {
                 this.refresh_core_version().await;
             }
             if !this.status().is_running() {
+                // A previous cleanup may have failed while Windows was shutting down.
+                if old.system_proxy && !new.system_proxy {
+                    this.apply_sysproxy();
+                }
                 return;
             }
             if old.mode != new.mode

@@ -329,6 +329,8 @@ pub struct Settings {
 
     // Application
     pub launch_at_login: bool,
+    /// Windows login only: disable the manual proxy before normal core startup.
+    pub clear_proxy_at_login: bool,
     /// Relaunch elevated on start (needed for TUN); login start uses a scheduled task.
     pub run_as_admin: bool,
     pub language: Language,
@@ -421,6 +423,7 @@ impl Default for Settings {
             sub_timeout_secs: 30,
             sub_reload_after_update: true,
             launch_at_login: false,
+            clear_proxy_at_login: false,
             run_as_admin: false,
             language: Language::System,
             start_minimized: false,

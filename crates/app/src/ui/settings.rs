@@ -1309,6 +1309,17 @@ impl Render for SettingsPage {
                     |s, v| s.launch_at_login = v,
                     cx,
                 ))
+                .when(cfg!(windows) && s.launch_at_login, |d| {
+                    d.child(switch_row(
+                        "clear-proxy-at-login",
+                        t!("set.clear_proxy_login"),
+                        t!("set.clear_proxy_login_desc"),
+                        s.clear_proxy_at_login,
+                        e,
+                        |s, v| s.clear_proxy_at_login = v,
+                        cx,
+                    ))
+                })
                 // macOS / Linux grant TUN to the core binary from the TUN switch instead.
                 .when(cfg!(windows), |d| {
                     d.child(setting_row(

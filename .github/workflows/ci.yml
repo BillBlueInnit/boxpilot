@@ -104,7 +104,11 @@ jobs:
           curl -fsSL -o "core.${{ matrix.ext }}" \
             "https://github.com/SagerNet/sing-box/releases/download/v${tag}/${name}.${{ matrix.ext }}"
           mkdir core
-          if [ "${{ matrix.ext }}" = "zip" ]; then unzip -q core.zip -d core; else tar -xzf core.tar.gz -C core; fi
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            pwsh -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath 'core.zip' -DestinationPath 'core' -ErrorAction Stop"
+          else
+            tar -xzf core.tar.gz -C core
+          fi
           bin=$(find "$PWD/core" -type f \( -name sing-box -o -name sing-box.exe \) | head -n1)
           chmod +x "$bin"
           "$bin" version

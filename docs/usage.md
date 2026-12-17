@@ -167,6 +167,10 @@ matching order (**① Custom rules → ② Routing rule-sets → ③ Default fal
 
 - **General**: language, theme, **Theme colour**, launch at login, close to tray and
   **Lightweight mode** (closing the window frees the UI; the proxy keeps running in the tray).
+- **Disable manual proxy at login** (Windows, off by default): enable **Launch at login** to
+  show this option. Only on automatic launch, after crash recovery, BoxPilot switches off the
+  current user's manual proxy, including a third-party proxy. It keeps the address, bypass
+  list, PAC and auto-detection settings. Connecting can enable the BoxPilot proxy again.
 - **Graphics**: **Interface size** (follows OS text scale or custom percentage), **Interface font**
   (**System** or **Source Han Sans** if installed — previewed live in the
   picker with aligned vertical metrics), **GPU**, **Translucent window** with **Material** (Windows 11:
