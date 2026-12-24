@@ -529,17 +529,10 @@ const NAV_GAP: f32 = 2.0;
 
 pub struct MainView {
     state: Entity<AppState>,
-    dashboard: Entity<dashboard::DashboardPage>,
-    proxies: Entity<proxies::ProxiesPage>,
-    subscriptions: Entity<subscriptions::SubscriptionsPage>,
-    rules: Entity<rules::RulesPage>,
-    connections: Entity<connections::ConnectionsPage>,
-    logs: Entity<logs::LogsPage>,
-    settings: Entity<settings::SettingsPage>,
+    sidebar: Entity<Sidebar>,
+    viewport: Entity<PageViewport>,
+    plot: dashboard::TrafficPlot,
     toasts: Entity<toast::ToastHost>,
-    /// Scroll handles per page (reset to top on page switch).
-    scroll: Vec<ScrollHandle>,
-    last_page: Page,
     last_theme: ThemePref,
     last_accent: crate::preferences::Accent,
     /// Translucency, material and transparency last applied to the window.
@@ -595,6 +588,10 @@ impl MainView {
                     accent::apply(&settings, cx);
                     window.refresh();
                 }
+                // State notifications include navigation, badges and preferences.
+                // A chart animation alone leaves both subtrees reusable.
+                this.sidebar.update(cx, |_, cx| cx.notify());
+                this.viewport.update(cx, |_, cx| cx.notify());
                 cx.notify();
             }),
             // The OS text size may have changed while the window was in the background.
@@ -615,17 +612,27 @@ impl MainView {
         ];
         let toasts = cx.new(|_| toast::ToastHost::new());
         toast::ToastHost::register_global(&toasts, cx);
-        Self {
-            dashboard: cx.new(|cx| dashboard::DashboardPage::new(window, cx)),
+        let sidebar = cx.new(|_| Sidebar {
+            state: state.clone(),
+        });
+        let plot = dashboard::TrafficPlot::default();
+        let viewport = cx.new(|cx| PageViewport {
+            state: state.clone(),
+            dashboard: cx.new(|cx| dashboard::DashboardPage::new(plot.clone(), cx)),
             proxies: cx.new(|cx| proxies::ProxiesPage::new(window, cx)),
             subscriptions: cx.new(|cx| subscriptions::SubscriptionsPage::new(window, cx)),
             rules: cx.new(|cx| rules::RulesPage::new(window, cx)),
             connections: cx.new(|cx| connections::ConnectionsPage::new(window, cx)),
             logs: cx.new(|cx| logs::LogsPage::new(window, cx)),
             settings: cx.new(|cx| settings::SettingsPage::new(window, cx)),
-            toasts,
             scroll: Page::ALL.iter().map(|_| ScrollHandle::new()).collect(),
             last_page: Page::Dashboard,
+        });
+        Self {
+            viewport,
+            sidebar,
+            plot,
+            toasts,
             state,
             last_theme: settings.theme,
             last_accent: settings.accent,
@@ -637,7 +644,13 @@ impl MainView {
             _subscriptions: subs,
         }
     }
+}
 
+struct Sidebar {
+    state: Entity<AppState>,
+}
+
+impl Sidebar {
     fn page_icon(p: Page) -> Icon {
         match p {
             Page::Dashboard => IconName::LayoutDashboard.into(),
@@ -906,7 +919,36 @@ impl MainView {
     }
 }
 
-impl Render for MainView {
+impl Render for Sidebar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.state.read(cx).page;
+        self.render_sidebar(
+            page,
+            layout::translucent(),
+            layout::metrics(window),
+            window,
+            cx,
+        )
+    }
+}
+
+// Caching a fixed-size viewport keeps the natural height of the scrolling
+// document. Descendant notifications and bounds changes invalidate it normally.
+struct PageViewport {
+    state: Entity<AppState>,
+    dashboard: Entity<dashboard::DashboardPage>,
+    proxies: Entity<proxies::ProxiesPage>,
+    subscriptions: Entity<subscriptions::SubscriptionsPage>,
+    rules: Entity<rules::RulesPage>,
+    connections: Entity<connections::ConnectionsPage>,
+    logs: Entity<logs::LogsPage>,
+    settings: Entity<settings::SettingsPage>,
+    /// Scroll handles per page (reset to top on page switch).
+    scroll: Vec<ScrollHandle>,
+    last_page: Page,
+}
+
+impl Render for PageViewport {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.state.read(cx).page;
         if page != self.last_page {
@@ -920,9 +962,6 @@ impl Render for MainView {
                 self.connections.update(cx, |c, _| c.scroll_to_top());
             }
         }
-        // What was applied (macOS may fall back to opaque), not just the setting.
-        let mica = layout::translucent();
-        let t = cx.theme();
         let content: gpui_kit::AnyView = match page {
             Page::Dashboard => self.dashboard.clone().into(),
             Page::Proxies => self.proxies.clone().into(),
@@ -933,6 +972,60 @@ impl Render for MainView {
             Page::Settings => self.settings.clone().into(),
         };
         let full_height = matches!(page, Page::Connections | Page::Logs);
+        let m = layout::metrics(window);
+        let top_pad = 16.0;
+        // Render the active page immediately at full opacity so switching pages
+        // never flashes blank; each scrollable page keeps its own scroll offset.
+        if page == Page::Rules {
+            div()
+                .size_full()
+                .min_h_0()
+                .child(content)
+                .into_any_element()
+        } else if full_height {
+            v_flex()
+                .size_full()
+                .min_h_0()
+                .px(dp(m.inset))
+                .pb_5()
+                .pt(dp(top_pad))
+                .child(content)
+                .into_any_element()
+        } else {
+            let handle = self.scroll[page.index()].clone();
+            smooth_scroll::with_scrollbar(
+                ("page-scrollbar", page.index()),
+                &handle,
+                smooth_scroll::smooth_scroll(
+                    ("smooth", page.index()),
+                    &handle,
+                    div()
+                        .id(("content", page.index()))
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&handle)
+                        .child(
+                            div()
+                                .w_full()
+                                .px(dp(m.inset))
+                                .pb_5()
+                                .pt(dp(top_pad))
+                                .child(content),
+                        ),
+                ),
+            )
+            .size_full()
+            .into_any_element()
+        }
+    }
+}
+
+impl Render for MainView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.state.read(cx).page;
+        // What was applied (macOS may fall back to opaque), not just the setting.
+        let mica = layout::translucent();
+        let t = cx.theme();
         let (fg, sidebar_bg, sheet_radius) = (t.foreground, t.sidebar, t.radius_lg);
         let dark = t.is_dark();
         let sheet_edge = hairline(cx);
@@ -972,53 +1065,6 @@ impl Render for MainView {
         };
 
         let m = layout::metrics(window);
-        let top_pad = 16.0;
-        // Render the active page immediately at full opacity so switching pages
-        // never flashes blank; each scrollable page keeps its own scroll offset.
-        let body = if page == Page::Rules {
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(content)
-                .into_any_element()
-        } else if full_height {
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .px(dp(m.inset))
-                .pb_5()
-                .pt(dp(top_pad))
-                .child(content)
-                .into_any_element()
-        } else {
-            let handle = self.scroll[page.index()].clone();
-            smooth_scroll::with_scrollbar(
-                ("page-scrollbar", page.index()),
-                &handle,
-                smooth_scroll::smooth_scroll(
-                    ("smooth", page.index()),
-                    &handle,
-                    div()
-                        .id(("content", page.index()))
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&handle)
-                        .child(
-                            div()
-                                .w_full()
-                                .px(dp(m.inset))
-                                .pb_5()
-                                .pt(dp(top_pad))
-                                .child(content),
-                        ),
-                ),
-            )
-            .size_full()
-            .into_any_element()
-        };
-
         let caption = chrome::caption_bar(window, cx);
         let lang = self.state.read(cx).language;
         let fallbacks = layout::font_fallbacks(lang, cx);
@@ -1032,7 +1078,14 @@ impl Render for MainView {
             .text_color(fg)
             .when(!mica, |d| d.bg(sidebar_bg))
             .when_some(window_veil, |d, fill| d.bg(fill))
-            .child(self.render_sidebar(page, mica, m, window, cx))
+            .child(
+                self.sidebar.clone().cached(
+                    gpui_kit::StyleRefinement::default()
+                        .w(dp(m.sidebar))
+                        .h_full()
+                        .flex_none(),
+                ),
+            )
             .child(
                 v_flex().flex_1().min_w_0().h_full().child(caption).child(
                     v_flex()
@@ -1048,7 +1101,15 @@ impl Render for MainView {
                                 .border_color(sheet_edge)
                                 .rounded_tl(sheet_radius)
                         })
-                        .child(body),
+                        .relative()
+                        .child(
+                            self.viewport
+                                .clone()
+                                .cached(gpui_kit::StyleRefinement::default().size_full()),
+                        )
+                        .when(page == Page::Dashboard, |body| {
+                            body.child(self.plot.overlay(cx))
+                        }),
                 ),
             )
             .child(gpui_kit::deferred(self.toasts.clone()).with_priority(100));

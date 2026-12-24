@@ -21,26 +21,18 @@ use crate::t;
 
 pub struct DashboardPage {
     state: Entity<AppState>,
-    plot: Entity<TrafficPlot>,
+    plot: TrafficPlot,
     _sub: Subscription,
 }
 
 impl DashboardPage {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(plot: TrafficPlot, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        let plot = cx.new(|_| TrafficPlot {
-            state: state.clone(),
-        });
-        let _sub = cx.subscribe(
-            &state,
-            |this: &mut Self, _, changed: &crate::state::Page, cx| {
-                if *changed != crate::state::Page::Dashboard {
-                    return;
-                }
-                this.plot.update(cx, |_, cx| cx.notify());
+        let _sub = cx.subscribe(&state, |_, _, changed: &Page, cx| {
+            if *changed == Page::Dashboard {
                 cx.notify();
-            },
-        );
+            }
+        });
         Self { state, plot, _sub }
     }
 
@@ -357,11 +349,7 @@ impl DashboardPage {
                     .overflow_hidden()
                     .border_b_1()
                     .border_color(hairline(cx))
-                    .child(
-                        self.plot
-                            .clone()
-                            .cached(gpui_kit::StyleRefinement::default().size_full()),
-                    ),
+                    .child(self.plot.slot(&self.state.read(cx).trend)),
             )
     }
 
@@ -744,65 +732,186 @@ impl DashboardPage {
     }
 }
 
-struct TrafficPlot {
-    state: Entity<AppState>,
+/// Only the scrolling curves move between samples. Keep their measured bounds
+/// and clip with the dashboard, but paint them outside the cached viewport.
+#[derive(Clone, Default)]
+pub(super) struct TrafficPlot {
+    wake_pending: std::rc::Rc<std::cell::Cell<bool>>,
+    slot: std::rc::Rc<std::cell::Cell<Option<PlotSlot>>>,
+    data: std::rc::Rc<std::cell::RefCell<PlotData>>,
 }
 
-impl Render for TrafficPlot {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::canvas;
-        let trend = &self.state.read(cx).trend;
-        let count = trend.samples.len();
-        let updated = trend.updated;
-        let wave = wave_points(
-            &trend
-                .samples
-                .iter()
-                .map(|s| [s.down as f32, s.up as f32])
-                .collect::<Vec<_>>(),
-        );
-        let previous = wave_ceiling(&wave[..wave.len().saturating_sub(SUBDIVISIONS)]);
-        let ceiling = wave_ceiling(&wave);
-        let moving = wave.iter().any(|(_, y)| y[0] > 0. || y[1] > 0.);
-        let t = cx.theme();
-        let (down, up) = (t.chart_1, t.chart_2);
-        canvas(
+#[derive(Clone, Copy)]
+struct PlotSlot {
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    clip: gpui_kit::ContentMask<gpui_kit::Pixels>,
+}
+
+#[derive(Default)]
+struct PlotData {
+    updated: Option<std::time::Instant>,
+    count: usize,
+    wave: Vec<WavePoint>,
+    previous: f32,
+    ceiling: f32,
+    amplitude: f32,
+}
+
+impl PlotData {
+    fn update(&mut self, trend: &crate::state::TrafficTrend) {
+        if self.updated == trend.updated && self.count == trend.samples.len() {
+            return;
+        }
+        self.count = trend.samples.len();
+        self.updated = trend.updated;
+        let samples: Vec<_> = trend
+            .samples
+            .iter()
+            .map(|s| [s.down as f32, s.up as f32])
+            .collect();
+        self.wave = wave_points(&samples);
+        self.previous = wave_ceiling(&self.wave[..self.wave.len().saturating_sub(SUBDIVISIONS)]);
+        self.ceiling = wave_ceiling(&self.wave);
+        self.amplitude = trace_amplitude(&samples);
+    }
+
+    fn motion_is_visible(&self, physical_height: f32) -> bool {
+        // Below half a physical pixel, only repaint on the next sample.
+        self.amplitude > 0. && self.amplitude * physical_height >= self.ceiling * 0.5
+    }
+}
+
+fn trace_amplitude(samples: &[[f32; 2]]) -> f32 {
+    // Once traffic stops, let the last segment settle. Old peaks continue
+    // to scroll out once per sample rather than requesting a minute of frames.
+    if samples.len() < 2 || samples.iter().rev().take(2).all(|s| *s == [0., 0.]) {
+        return 0.;
+    }
+    // A partial trace has a moving leading edge. A full, flat trace does
+    // not move, even when upload and download have different steady rates.
+    let mut low = if samples.len() <= crate::state::TREND_SAMPLES {
+        [0., 0.]
+    } else {
+        samples[0]
+    };
+    let mut high = samples[0];
+    for point in samples {
+        for i in 0..2 {
+            low[i] = low[i].min(point[i]);
+            high[i] = high[i].max(point[i]);
+        }
+    }
+    (high[0] - low[0]).max(high[1] - low[1])
+}
+
+impl TrafficPlot {
+    fn slot(&self, trend: &crate::state::TrafficTrend) -> impl IntoElement + use<> {
+        self.data.borrow_mut().update(trend);
+        let slot = self.slot.clone();
+        gpui_kit::canvas(
             |_, _, _| (),
-            move |bounds, _, window, cx| {
-                if count < 2 {
-                    return;
-                }
-                let phase = if cx.reduce_motion() {
-                    1.0
-                } else {
-                    updated.map_or(1.0, |at| at.elapsed().as_secs_f32().min(1.0))
-                };
-                let step = bounds.size.width / (crate::state::TREND_SAMPLES - 1) as f32;
-                let start = bounds.right() - step * (count as f32 - 2.0 + phase);
-                let pad = dp(2.);
-                // Rescale with the scroll, so a peak entering or leaving the
-                // window doesn't snap the entire trace to a new height.
-                let scale = previous * (1. - phase) + ceiling * phase;
-                let height = (bounds.size.height - pad * 2.) / scale;
-                // Continuous paths keep the overlap colour uniform across crossings.
-                for (channel, color) in [(1, up), (0, down)] {
-                    paint_wave(
-                        &wave,
-                        channel,
-                        color,
-                        gpui_kit::point(start, bounds.bottom() - pad),
-                        step,
-                        height,
-                        window,
-                    );
-                }
-                if phase < 1.0 && moving {
-                    window.request_animation_frame();
-                }
+            move |bounds, _, window, _| {
+                let clip = window
+                    .content_mask()
+                    .intersect(&gpui_kit::ContentMask { bounds });
+                slot.set((!clip.bounds.is_empty()).then_some(PlotSlot { bounds, clip }));
             },
         )
         .size_full()
     }
+
+    pub(super) fn overlay(&self, cx: &App) -> impl IntoElement + use<> {
+        let slot = self.slot.clone();
+        let data = self.data.clone();
+        let wake_pending = self.wake_pending.clone();
+        let t = cx.theme();
+        let (down, up) = (t.chart_1, t.chart_2);
+        gpui_kit::canvas(
+            |_, _, _| (),
+            move |_, _, window, cx| {
+                let Some(PlotSlot { bounds, clip }) = slot.get() else {
+                    return;
+                };
+                let data = data.borrow();
+                if data.count < 2 {
+                    return;
+                }
+                let pad = dp(2.);
+                let graph_height = bounds.size.height - pad * 2.;
+                let animate = !cx.reduce_motion()
+                    && window.is_window_active()
+                    && window.is_visible()
+                    && data.motion_is_visible(graph_height.as_f32() * window.scale_factor());
+                let phase = if animate {
+                    data.updated
+                        .map_or(1., |at| at.elapsed().as_secs_f32().min(1.))
+                } else {
+                    1.
+                };
+                let step = bounds.size.width / (crate::state::TREND_SAMPLES - 1) as f32;
+                let start = bounds.right() - step * (data.count as f32 - 2. + phase);
+                let scale = data.previous * (1. - phase) + data.ceiling * phase;
+                let height = graph_height / scale;
+                window.with_content_mask(Some(clip), |window| {
+                    for (channel, color) in [(1, up), (0, down)] {
+                        paint_wave(
+                            &data.wave,
+                            channel,
+                            color,
+                            gpui_kit::point(start, bounds.bottom() - pad),
+                            step,
+                            height,
+                            window,
+                        );
+                    }
+                });
+                if phase < 1. && !wake_pending.replace(true) {
+                    let due = std::time::Instant::now()
+                        + plot_interval(step.as_f32() * window.scale_factor());
+                    let owner = window.current_view();
+                    wake_plot(window, owner, wake_pending, due);
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
+    }
+}
+
+// The plot moves one sample width per second. Aim for about two frames
+// per physical pixel. Allow a little headroom for vsync and scheduling jitter.
+// Input and other animations still draw the curve at their native cadence.
+fn plot_interval(pixels_per_sample: f32) -> std::time::Duration {
+    let hz = (pixels_per_sample * 2.).clamp(30., 60.);
+    // At 165 Hz, a 24 px step is normally presented every 3–4 ticks.
+    // The callback runs before drawing, while the deadline starts after it.
+    const VSYNC_HEADROOM: f32 = 0.84;
+    std::time::Duration::from_secs_f32(VSYNC_HEADROOM / hz)
+}
+
+// Reuse GPUI's frame source, but only request a draw when the curve is due.
+// Keep one pending wake even if other views redraw the window in between.
+fn wake_plot(
+    window: &Window,
+    owner: gpui_kit::EntityId,
+    pending: std::rc::Rc<std::cell::Cell<bool>>,
+    due: std::time::Instant,
+) {
+    window.on_next_frame(move |window, cx| {
+        if !window.is_visible()
+            || !window.is_window_active()
+            || cx.reduce_motion()
+            || AppState::global(cx).read(cx).page != Page::Dashboard
+        {
+            pending.set(false);
+        } else if std::time::Instant::now() >= due {
+            pending.set(false);
+            cx.notify(owner);
+        } else {
+            wake_plot(window, owner, pending, due);
+        }
+    });
 }
 
 type WavePoint = (f32, [f32; 2]);
@@ -885,6 +994,59 @@ fn paint_wave(
 #[cfg(test)]
 mod wave_tests {
     use super::*;
+
+    #[test]
+    fn high_refresh_displays_only_pace_the_autonomous_chart() {
+        use std::time::Duration;
+        // Typical 150% scaled window. Only the chart wake-up is delayed;
+        // the native input loop receives every display tick.
+        let interval = plot_interval(24.);
+        let step = Duration::from_secs_f64(1. / 165.);
+        assert!(step * 3 >= interval && step * 2 < interval);
+        for refresh in [60, 90, 120, 144, 165, 240] {
+            let period = Duration::from_secs_f64(1. / refresh as f64);
+            let mut elapsed = Duration::ZERO;
+            let mut draws = 0;
+            for _ in 0..refresh {
+                elapsed += period;
+                if elapsed >= interval {
+                    elapsed = Duration::ZERO;
+                    draws += 1;
+                }
+            }
+            assert!(
+                (30..=60).contains(&draws),
+                "unexpected cadence at {refresh} Hz: {draws}"
+            );
+        }
+        assert_eq!(plot_interval(10.), plot_interval(15.));
+        assert_eq!(plot_interval(100.), plot_interval(30.));
+        assert!(plot_interval(30.) < interval && interval < plot_interval(15.));
+    }
+
+    #[test]
+    fn animation_stops_for_flat_history_and_after_the_last_segment() {
+        let moving = [0., 1024.];
+        let zero = [0., 0.];
+        assert_eq!(trace_amplitude(&[]), 0.);
+        assert_eq!(trace_amplitude(&[moving]), 0.);
+        assert_eq!(trace_amplitude(&[zero, zero]), 0.);
+        assert_eq!(trace_amplitude(&[moving, moving]), 1024.);
+        assert_eq!(trace_amplitude(&[moving, zero]), 1024.);
+        assert_eq!(trace_amplitude(&[moving, zero, zero]), 0.);
+        assert_eq!(trace_amplitude(&[moving, zero, zero, moving]), 1024.);
+
+        let mut steady = [[100_000., 30_000.]; crate::state::TREND_SAMPLES + 1];
+        assert_eq!(trace_amplitude(&steady), 0.);
+        steady[1][0] += 80.;
+        let plot = PlotData {
+            amplitude: trace_amplitude(&steady),
+            ceiling: 115_000.,
+            ..Default::default()
+        };
+        assert!(!plot.motion_is_visible(180.));
+        assert!(plot.motion_is_visible(800.));
+    }
 
     #[test]
     fn burst_is_rounded_without_overshoot_or_channel_bleed() {

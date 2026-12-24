@@ -134,8 +134,15 @@ pub struct ConnectionsPage {
     /// How far the columns are scrolled sideways.
     h_offset: f32,
     drag: Option<Drag>,
-    _poll: Task<()>,
+    poll: Option<Task<()>>,
     _subs: Vec<Subscription>,
+}
+
+fn empty_snapshot_unchanged(a: &ConnectionsSnapshot, b: &ConnectionsSnapshot) -> bool {
+    a.connections.as_ref().is_none_or(Vec::is_empty)
+        && b.connections.as_ref().is_none_or(Vec::is_empty)
+        && a.upload_total == b.upload_total
+        && a.download_total == b.download_total
 }
 
 impl ConnectionsPage {
@@ -150,45 +157,16 @@ impl ConnectionsPage {
                     cx.notify();
                 }
             }),
-            cx.observe(&state, |this, state, cx| {
-                if !state.read(cx).engine.status().is_running() && !this.rows.is_empty() {
-                    this.snapshot = ConnectionsSnapshot::default();
-                    this.prev.clear();
-                    this.resolved_procs.clear();
-                    this.rows = Rc::new(vec![]);
-                    cx.notify();
-                }
+            cx.observe_in(&state, window, |this, _, window, cx| {
+                this.sync_poll(window.is_visible(), cx);
+            }),
+            cx.observe_window_visibility(window, |this, visibility, _, cx| {
+                this.sync_poll(visibility.is_visible(), cx);
             }),
         ];
-        let _poll = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(Some(engine)) = this.update(cx, |this, cx| {
-                    let st = this.state.read(cx);
-                    (st.page == Page::Connections && st.engine.status().is_running())
-                        .then(|| st.engine.clone())
-                }) else {
-                    if this.upgrade().is_none() {
-                        break;
-                    }
-                    continue;
-                };
-                let api = engine.api();
-                let snap = engine
-                    .runtime()
-                    .spawn(async move { api.connections().await })
-                    .await;
-                if let Ok(Ok(snap)) = snap {
-                    let _ = this.update(cx, |this, cx| {
-                        this.rebuild_rows(Some(snap));
-                        cx.notify();
-                    });
-                }
-            }
-        });
         let saved = state.read(cx).desktop.settings().conn_columns;
         let widths = <[f32; COLUMNS]>::try_from(saved.as_slice()).unwrap_or(DEFAULT_WIDTHS);
-        Self {
+        let mut page = Self {
             state,
             search,
             search_text: String::new(),
@@ -200,9 +178,57 @@ impl ConnectionsPage {
             widths,
             h_offset: 0.0,
             drag: None,
-            _poll,
+            poll: None,
             _subs,
+        };
+        page.sync_poll(window.is_visible(), cx);
+        page
+    }
+
+    // Dropping the GPUI task cancels its timer. Never poll a background page
+    // or a minimized window. Fetch immediately when the page becomes visible.
+    fn sync_poll(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let running = state.engine.status().is_running();
+        if !visible || !running || state.page != Page::Connections {
+            self.poll = None;
+            self.prev.clear();
+            if !running
+                && (self.snapshot.connections.is_some()
+                    || self.snapshot.download_total != 0
+                    || self.snapshot.upload_total != 0)
+            {
+                self.snapshot = ConnectionsSnapshot::default();
+                self.resolved_procs.clear();
+                self.rows = Rc::new(vec![]);
+                cx.notify();
+            }
+            return;
         }
+        if self.poll.is_some() {
+            return;
+        }
+        let engine = state.engine.clone();
+        self.poll = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                loop {
+                    let api = engine.api();
+                    let snap = engine
+                        .runtime()
+                        .spawn(async move { api.connections().await })
+                        .await;
+                    if let Ok(Ok(snapshot)) = snap {
+                        let _ = this.update(cx, |page, cx| {
+                            if !empty_snapshot_unchanged(&page.snapshot, &snapshot) {
+                                page.rebuild_rows(Some(snapshot));
+                                cx.notify();
+                            }
+                        });
+                    }
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                }
+            }),
+        );
     }
 
     /// Resets vertical and horizontal scroll to the top-left when entering the page.
@@ -882,6 +908,23 @@ impl Render for ConnectionsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_skip_empty_snapshots_with_unchanged_totals() {
+        let empty = ConnectionsSnapshot::default();
+        let mut snap = ConnectionsSnapshot {
+            connections: Some(Vec::new()),
+            ..Default::default()
+        };
+        assert!(empty_snapshot_unchanged(&empty, &snap));
+        snap.upload_total = 10;
+        assert!(!empty_snapshot_unchanged(&empty, &snap));
+        snap.upload_total = 0;
+        snap.connections = Some(vec![serde_json::from_str(r#"{"id":"1"}"#).unwrap()]);
+        assert!(!empty_snapshot_unchanged(&empty, &snap));
+        assert!(!empty_snapshot_unchanged(&snap, &empty));
+        assert!(!empty_snapshot_unchanged(&snap, &snap));
+    }
 
     #[test]
     fn horizontal_scroll_waits_for_rows_and_overflow() {

@@ -71,6 +71,10 @@ impl TrafficTrend {
         self.updated = Some(std::time::Instant::now());
     }
 
+    fn has_trace(&self) -> bool {
+        self.samples.iter().any(|t| t.up != 0 || t.down != 0)
+    }
+
     pub fn peak(&self) -> u64 {
         self.samples
             .iter()
@@ -233,6 +237,7 @@ impl AppState {
             self.page,
             &events,
             self.last_relative_time_refresh.elapsed(),
+            &self.trend,
         );
         let mut refresh_shell = events
             .iter()
@@ -350,11 +355,19 @@ fn sidebar_counts(engine: &Engine) -> (usize, usize) {
     (sub_count, rule_count)
 }
 
-fn should_refresh(page: Page, events: &[Event], elapsed: std::time::Duration) -> bool {
-    (matches!(page, Page::Rules | Page::Subscriptions) && elapsed.as_secs() >= 60)
+fn should_refresh(
+    page: Page,
+    events: &[Event],
+    elapsed: std::time::Duration,
+    trend: &TrafficTrend,
+) -> bool {
+    (matches!(page, Page::Dashboard | Page::Rules | Page::Subscriptions) && elapsed.as_secs() >= 60)
         || events.iter().any(|event| match event {
             Event::Settings => true,
-            Event::Traffic(_) => page == Page::Dashboard,
+            // Keep collecting samples even when there is no visible change.
+            Event::Traffic(t) => {
+                page == Page::Dashboard && (t.up != 0 || t.down != 0 || trend.has_trace())
+            }
             Event::Log => page == Page::Logs,
             Event::Proxies | Event::RuleProviders => {
                 matches!(page, Page::Dashboard | Page::Proxies | Page::Rules)
@@ -413,17 +426,58 @@ mod tests {
     }
 
     #[test]
+    fn idle_dashboard_keeps_history_without_repainting_empty_samples() {
+        let mut trend = TrafficTrend::default();
+        let zero = Traffic::default();
+        let idle = [Event::Traffic(zero)];
+        let refresh = |t: &TrafficTrend| should_refresh(Page::Dashboard, &idle, Duration::ZERO, t);
+        assert!(!refresh(&trend));
+        assert!(should_refresh(
+            Page::Dashboard,
+            &idle,
+            Duration::from_secs(60),
+            &trend
+        ));
+        assert!(should_refresh(
+            Page::Dashboard,
+            &[Event::Traffic(zero), Event::Settings],
+            Duration::ZERO,
+            &trend
+        ));
+        trend.push(Traffic {
+            up: 0,
+            down: 80_000,
+        });
+        for _ in 0..TREND_HISTORY {
+            assert!(refresh(&trend));
+            trend.push(zero);
+        }
+        assert!(!refresh(&trend));
+    }
+
+    #[test]
     fn telemetry_refreshes_only_its_consumer() {
+        let trend = TrafficTrend::default();
         for page in Page::ALL {
             assert_eq!(
-                should_refresh(page, &[Event::Log], Duration::ZERO),
+                should_refresh(page, &[Event::Log], Duration::ZERO, &trend),
                 page == Page::Logs
             );
             assert_eq!(
-                should_refresh(page, &[Event::Traffic(Traffic::default())], Duration::ZERO),
+                should_refresh(
+                    page,
+                    &[Event::Traffic(Traffic { up: 1, down: 0 })],
+                    Duration::ZERO,
+                    &trend
+                ),
                 page == Page::Dashboard
             );
-            assert!(should_refresh(page, &[Event::Settings], Duration::ZERO));
+            assert!(should_refresh(
+                page,
+                &[Event::Settings],
+                Duration::ZERO,
+                &trend
+            ));
         }
     }
 
@@ -439,14 +493,26 @@ mod tests {
 
     #[test]
     fn rules_coalesce_telemetry_but_refresh_data_and_relative_times() {
-        let telemetry = [Event::Traffic(Traffic::default()), Event::Log];
-        assert!(!should_refresh(Page::Rules, &telemetry, Duration::ZERO));
+        let trend = TrafficTrend::default();
+        let telemetry = [Event::Traffic(Traffic { up: 1, down: 0 }), Event::Log];
+        assert!(!should_refresh(
+            Page::Rules,
+            &telemetry,
+            Duration::ZERO,
+            &trend
+        ));
         assert!(should_refresh(
             Page::Rules,
             &telemetry,
-            Duration::from_secs(60)
+            Duration::from_secs(60),
+            &trend
         ));
-        assert!(should_refresh(Page::Dashboard, &telemetry, Duration::ZERO));
+        assert!(should_refresh(
+            Page::Dashboard,
+            &telemetry,
+            Duration::ZERO,
+            &trend
+        ));
         for data in [
             Event::RuleProviders,
             Event::Settings,
@@ -456,7 +522,8 @@ mod tests {
             assert!(should_refresh(
                 Page::Rules,
                 &[Event::Log, data],
-                Duration::ZERO
+                Duration::ZERO,
+                &trend
             ));
         }
     }
