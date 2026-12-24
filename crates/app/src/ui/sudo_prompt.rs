@@ -61,7 +61,8 @@ impl SudoPrompt {
                         window.close_dialog(cx);
                     }
                     Err(e) => {
-                        let wrong = e.to_string() == boxpilot_core::sys::WRONG_PASSWORD;
+                        let wrong = e.downcast_ref::<boxpilot_core::sys::GrantError>()
+                            == Some(&boxpilot_core::sys::GrantError::WrongPassword);
                         this.error = Some(if wrong {
                             t!("admin.wrong_password").into()
                         } else {

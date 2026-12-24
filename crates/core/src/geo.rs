@@ -602,11 +602,8 @@ mod tests {
         assert_eq!(from_name("Singapore premium"), Some("SG"));
         assert_eq!(from_name("UK London"), Some("GB"));
         assert_eq!(from_name("回国 上海"), Some("CN"));
-        // No hint: JMS-style names fall through to GeoIP.
-        assert_eq!(
-            from_name("JMS-1405634@c62s2.portablesubmarines.com:443"),
-            None
-        );
+        // An opaque provider label falls through to GeoIP.
+        assert_eq!(from_name("node-000001@edge.example.org:443"), None);
         assert_eq!(from_name("VIP NO.1 WS"), None);
         assert_eq!(from_name("superuser-01"), None);
     }

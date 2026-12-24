@@ -72,9 +72,14 @@ libcap = "*"
 polkit = "*"
 sudo = "*"
 
+[features]
+routing-preview = []
+
 [dependencies]
 boxpilot-core = { path = "../core" }
 gpui-kit = "0.8"
+tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -90,6 +95,7 @@ windows-core = "0.58"
 windows = { version = "0.58", features = [
     "Foundation",
     "Foundation_Numerics",
+    "Foundation_Collections",
     "Graphics_Effects",
     "System",
     "UI",
@@ -118,6 +124,8 @@ windows-sys = { version = "0.59", features = [
 # The window's appearance follows the app theme.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+tar = "0.4"
+flate2 = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

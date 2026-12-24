@@ -94,6 +94,7 @@ pub fn card_view(cx: &App) -> Option<impl IntoElement> {
                     .flex_1()
                     .min_w_0()
                     .text_sm()
+                    .line_height(gpui_kit::relative(1.4))
                     .truncate()
                     .child(outbound_label(&node.name)),
             )
@@ -103,6 +104,7 @@ pub fn card_view(cx: &App) -> Option<impl IntoElement> {
                     .max_w(dp(260.))
                     .text_xs()
                     .text_color(t.muted_foreground)
+                    .line_height(gpui_kit::relative(1.4))
                     .truncate()
                     .child(format!("{}:{}", node.server, node.port)),
             )
@@ -165,6 +167,7 @@ pub fn card_view(cx: &App) -> Option<impl IntoElement> {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .line_height(gpui_kit::relative(1.4))
                                     .truncate()
                                     .child(t!("local.title")),
                             )
@@ -172,6 +175,7 @@ pub fn card_view(cx: &App) -> Option<impl IntoElement> {
                                 div()
                                     .text_xs()
                                     .text_color(t.muted_foreground)
+                                    .line_height(gpui_kit::relative(1.4))
                                     .truncate()
                                     .child(t!("local.subtitle")),
                             ),

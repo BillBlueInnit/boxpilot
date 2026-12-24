@@ -186,7 +186,7 @@ impl ConnectionsPage {
                 }
             }
         });
-        let saved = state.read(cx).engine.settings().conn_columns;
+        let saved = state.read(cx).desktop.settings().conn_columns;
         let widths = <[f32; COLUMNS]>::try_from(saved.as_slice()).unwrap_or(DEFAULT_WIDTHS);
         Self {
             state,
@@ -292,7 +292,7 @@ impl ConnectionsPage {
         let widths = self.widths.to_vec();
         self.state
             .read(cx)
-            .engine
+            .desktop
             .update_settings(move |s| s.conn_columns = widths);
     }
 
@@ -569,6 +569,7 @@ impl Render for ConnectionsPage {
                         div()
                             .w(dp(widths[index]))
                             .flex_none()
+                            .line_height(gpui_kit::relative(1.4))
                             .truncate()
                             .when(index >= 4, |d| d.text_xs())
                             .when(matches!(index, 1 | 2 | 4 | 7), |d| d.text_color(muted))
@@ -641,6 +642,7 @@ impl Render for ConnectionsPage {
                 .child(
                     div()
                         .min_w_0()
+                        .line_height(gpui_kit::relative(1.4))
                         .truncate()
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)

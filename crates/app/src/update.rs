@@ -6,7 +6,7 @@
 use std::fs::File;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde_json::Value;
 
 #[cfg(target_os = "macos")]
@@ -146,13 +146,6 @@ const BINARY: &str = if cfg!(windows) {
     "boxpilot"
 };
 
-/// Pulls the app binary out of a release archive.
-pub fn extract_binary(archive: &[u8], name: &str) -> Result<Vec<u8>> {
-    let dir = tempfile::tempdir()?;
-    crate::archive::extract(std::io::Cursor::new(archive), name, dir.path(), &[BINARY])?;
-    Ok(std::fs::read(dir.path().join(BINARY))?)
-}
-
 pub(crate) fn install_archive(file: File, name: &str, _version: &str) -> Result<PathBuf> {
     let exe = current_exe()?;
     #[cfg(target_os = "macos")]
@@ -164,7 +157,7 @@ pub(crate) fn install_archive(file: File, name: &str, _version: &str) -> Result<
         return Ok(exe);
     }
     let stage = tempfile::tempdir_in(exe.parent().context("missing application directory")?)?;
-    crate::archive::extract(file, name, stage.path(), &[BINARY])?;
+    boxpilot_core::extract_archive(file, name, stage.path(), &[BINARY])?;
     install_staged(exe, stage.path().join(BINARY))
 }
 fn current_exe() -> Result<PathBuf> {
@@ -180,26 +173,6 @@ fn current_exe() -> Result<PathBuf> {
 /// The executable a restart should launch (the updated one after an install).
 pub fn restart_target() -> Option<PathBuf> {
     current_exe().ok()
-}
-
-/// Replaces the running executable with `binary`. The new version runs from
-/// the next start; the old file is removed then (see [`cleanup`]).
-pub fn install(binary: &[u8]) -> Result<PathBuf> {
-    if binary.len() < 1024 {
-        bail!("downloaded binary is too small");
-    }
-    let exe = current_exe()?;
-    #[cfg(target_os = "macos")]
-    if exe
-        .ancestors()
-        .any(|p| p.extension().is_some_and(|e| e == "app"))
-    {
-        bail!("a complete release archive is required to update an app bundle");
-    }
-    let stage = tempfile::tempdir_in(exe.parent().context("missing application directory")?)?;
-    let new = stage.path().join(BINARY);
-    std::fs::write(&new, binary)?;
-    install_staged(exe, new)
 }
 
 fn install_staged(exe: PathBuf, new: PathBuf) -> Result<PathBuf> {

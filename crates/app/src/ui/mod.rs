@@ -17,8 +17,9 @@ mod sudo_prompt;
 pub mod toast;
 pub mod widgets;
 
+use crate::preferences::{Backdrop, DesktopSettings, ThemePref};
 use boxpilot_core::CoreStatus;
-use boxpilot_core::model::{Backdrop, Settings, ThemePref};
+use boxpilot_core::model::Settings;
 use gpui_kit::AnimationExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -43,7 +44,7 @@ pub fn init(cx: &mut App) {
 }
 
 pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
-    let pref = AppState::engine(cx).settings().theme;
+    let pref = AppState::desktop(cx).settings().theme;
     match window {
         Some(window) => {
             if pref == ThemePref::System {
@@ -58,7 +59,7 @@ pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
             // Keep the native frame and Mica tint in step with the app theme.
             let dark = cx.theme().is_dark();
             crate::platform::set_frame_theme(window, dark, pref == ThemePref::System);
-            apply_backdrop(&AppState::engine(cx).settings(), dark, window);
+            apply_backdrop(&AppState::desktop(cx).settings(), dark, window);
             window.refresh();
         }
         None => match pref {
@@ -67,7 +68,7 @@ pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
             ThemePref::Dark => Theme::change(ThemeMode::Dark, None, cx),
         },
     }
-    let settings = AppState::engine(cx).settings();
+    let settings = AppState::desktop(cx).settings();
     // Theme changes reset the colours; put the accent back on top.
     accent::apply(&settings, cx);
     layout::apply_scale(&settings, cx);
@@ -77,14 +78,14 @@ pub fn platform_mica_supported() -> bool {
     crate::platform::mica_supported()
 }
 
-/// Whether the window is translucent (Windows 11 22H2+ and enabled).
-pub fn mica_active(settings: &Settings) -> bool {
+/// Solid disables the native material and compositing work on every desktop.
+pub fn mica_active(settings: &DesktopSettings) -> bool {
     settings.mica
-        && (!cfg!(windows) || layout::transparency_tier_for(settings.transparency) != 0)
+        && layout::transparency_tier_for(settings.transparency) != 0
         && crate::platform::mica_supported()
 }
 
-fn backdrop(settings: &Settings) -> WindowBackgroundAppearance {
+fn backdrop(settings: &DesktopSettings) -> WindowBackgroundAppearance {
     if !mica_active(settings) {
         return WindowBackgroundAppearance::Opaque;
     }
@@ -112,7 +113,7 @@ fn backdrop(settings: &Settings) -> WindowBackgroundAppearance {
 }
 
 /// Applies the backdrop material, the frame it needs and surface opacity.
-fn apply_backdrop(settings: &Settings, dark: bool, window: &mut Window) {
+fn apply_backdrop(settings: &DesktopSettings, dark: bool, window: &mut Window) {
     let active = mica_active(settings);
     let win_materials =
         crate::platform::translucency() == crate::platform::Translucency::WindowsMaterials;
@@ -147,7 +148,8 @@ fn apply_backdrop(settings: &Settings, dark: bool, window: &mut Window) {
             crate::platform::set_system_backdrop(window, 0);
             frosted = crate::platform::set_frosted_compositor(window, true, dark, tier);
             if !frosted {
-                // Graceful fallback if HostBackdropBrush is unavailable.
+                // The fallback must not keep the host-backdrop flag enabled.
+                crate::platform::set_frosted_compositor(window, false, dark, tier);
                 crate::platform::set_system_backdrop(window, 3);
             }
         } else {
@@ -162,6 +164,17 @@ fn apply_backdrop(settings: &Settings, dark: bool, window: &mut Window) {
             };
             crate::platform::set_system_backdrop(window, kind);
         }
+        #[cfg(windows)]
+        if matches!(settings.backdrop, Backdrop::Mica | Backdrop::MicaAlt) {
+            crate::platform::set_mica_tint(
+                window,
+                dark,
+                tier,
+                settings.backdrop == Backdrop::MicaAlt,
+            );
+        } else if !dark && !frosted {
+            crate::platform::set_acrylic_tint(window, tier);
+        }
         // Kick DWM so the live material paints even before the window receives focus.
         crate::platform::refresh_backdrop_active(window);
     } else {
@@ -170,12 +183,12 @@ fn apply_backdrop(settings: &Settings, dark: bool, window: &mut Window) {
     let glass = active
         && (matches!(settings.backdrop, Backdrop::Acrylic | Backdrop::Frosted)
             || crate::platform::translucency() == crate::platform::Translucency::Blur);
-    crate::platform::set_window_border(window, dark);
+    crate::platform::set_window_border(window);
     layout::set_surface_alpha(active, glass, frosted, settings.transparency);
 }
 
 pub fn open_main_window(cx: &mut App, show: bool) {
-    let settings = AppState::engine(cx).settings();
+    let settings = AppState::desktop(cx).settings();
     // Fits the display it opens on; reopens where it was last time.
     let (bounds, min_size) = layout::initial_bounds(&settings, cx);
     let options = WindowOptions {
@@ -188,7 +201,14 @@ pub fn open_main_window(cx: &mut App, show: bool) {
         // corners, resize borders, snap) is kept and our caption area maps
         // onto it. On macOS AppKit keeps the traffic lights and drag region.
         titlebar: Some(gpui_kit::TitlebarOptions {
-            title: Some("BoxPilot".into()),
+            title: Some(
+                if cfg!(feature = "routing-preview") {
+                    concat!("BoxPilot · Preview ", env!("CARGO_PKG_VERSION"))
+                } else {
+                    "BoxPilot"
+                }
+                .into(),
+            ),
             appears_transparent: true,
             traffic_light_position: Some(gpui_kit::point(dp(14.), dp(14.))),
         }),
@@ -251,7 +271,7 @@ pub fn show_main_window(cx: &mut App) {
 }
 
 /// Whether closing the window tears down the UI instead of hiding it.
-pub fn lightweight(settings: &Settings) -> bool {
+pub fn lightweight(settings: &DesktopSettings) -> bool {
     settings.close_to_tray && settings.lightweight
 }
 
@@ -259,8 +279,8 @@ pub fn lightweight(settings: &Settings) -> bool {
 /// window should actually be destroyed.
 pub fn handle_close_request(window: &mut Window, cx: &mut App) -> bool {
     let saved = layout::saved_window(window);
-    AppState::engine(cx).update_settings(move |s| s.window = Some(saved));
-    let settings = AppState::engine(cx).settings();
+    AppState::desktop(cx).update_settings(move |s| s.window = Some(saved));
+    let settings = AppState::desktop(cx).settings();
     if !settings.close_to_tray {
         quit(cx);
         false
@@ -277,6 +297,8 @@ pub fn handle_close_request(window: &mut Window, cx: &mut App) -> bool {
 /// second launch opens a fresh window.
 fn enter_lightweight(cx: &mut App) {
     log::info!("window closed: lightweight mode");
+    #[cfg(windows)]
+    crate::frosted::clear();
     AppState::global(cx).update(cx, |s, _| s.window = None);
     // Give the window time to be torn down before handing memory back.
     cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
@@ -308,11 +330,11 @@ pub fn restart_app(cx: &mut App) {
     remember_window(cx);
     AppState::engine(cx).shutdown_blocking();
     // After an in-place update this is the new executable.
-    if let Some(exe) = boxpilot_core::update::restart_target() {
-        if let Err(e) = std::process::Command::new(exe).arg("--restarted").spawn() {
-            log::error!("restart failed: {e:#}");
-            return;
-        }
+    if let Some(exe) = crate::update::restart_target()
+        && let Err(e) = std::process::Command::new(exe).arg("--restarted").spawn()
+    {
+        log::error!("restart failed: {e:#}");
+        return;
     }
     cx.quit();
 }
@@ -320,11 +342,16 @@ pub fn restart_app(cx: &mut App) {
 /// Clears the chosen data and starts a fresh instance. Unlike a normal
 /// restart nothing is saved on the way out, not even the window position.
 pub fn reset_app(scope: boxpilot_core::ResetScope, cx: &mut App) {
+    if scope.settings
+        && let Err(e) = AppState::desktop(cx).reset()
+    {
+        log::error!("reset desktop preferences: {e:#}");
+    }
     AppState::engine(cx).reset_blocking(scope);
-    if let Some(exe) = boxpilot_core::update::restart_target() {
-        if let Err(e) = std::process::Command::new(exe).arg("--restarted").spawn() {
-            log::error!("restart after reset failed: {e:#}");
-        }
+    if let Some(exe) = crate::update::restart_target()
+        && let Err(e) = std::process::Command::new(exe).arg("--restarted").spawn()
+    {
+        log::error!("restart after reset failed: {e:#}");
     }
     cx.quit();
 }
@@ -335,7 +362,7 @@ fn remember_window(cx: &mut App) {
         return;
     };
     if let Ok(saved) = handle.update(cx, |_, window, _| layout::saved_window(window)) {
-        AppState::engine(cx).update_settings(move |s| s.window = Some(saved));
+        AppState::desktop(cx).update_settings(move |s| s.window = Some(saved));
     }
 }
 
@@ -378,6 +405,9 @@ fn confirm_elevation(body: &'static str, apply: fn(&mut Settings), cx: &mut App)
 /// macOS / Linux the core binary is granted the privilege instead.
 pub fn toggle_tun(enable: bool, cx: &mut App) {
     let engine = AppState::engine(cx);
+    if engine.is_isolated() {
+        return;
+    }
     if !enable || engine.tun_permitted() {
         engine.update_settings(|s| s.tun_enabled = enable);
         return;
@@ -391,6 +421,9 @@ pub fn toggle_tun(enable: bool, cx: &mut App) {
 
 pub fn toggle_run_as_admin(enable: bool, cx: &mut App) {
     let engine = AppState::engine(cx);
+    if engine.is_isolated() {
+        return;
+    }
     if !cfg!(windows) {
         // macOS / Linux: "administrator" means a privileged core binary.
         if enable && !engine.tun_permitted() {
@@ -422,7 +455,10 @@ fn grant_core_privilege(apply: Option<fn(&mut Settings)>, cx: &mut App) {
         cx.update(|cx| match result {
             Ok(()) => after_grant(apply, &engine),
             #[cfg(all(unix, not(target_os = "macos")))]
-            Err(e) if e.to_string() == boxpilot_core::sys::NEEDS_PASSWORD => {
+            Err(e)
+                if e.downcast_ref::<boxpilot_core::sys::GrantError>()
+                    == Some(&boxpilot_core::sys::GrantError::PasswordRequired) =>
+            {
                 sudo_prompt::open(apply, cx)
             }
             Err(e) => {
@@ -441,7 +477,10 @@ fn grant_core_privilege(apply: Option<fn(&mut Settings)>, cx: &mut App) {
 /// the permission (TUN already on, the core since updated) starts again,
 /// since the setting itself may not change.
 fn after_grant(apply: Option<fn(&mut Settings)>, engine: &std::sync::Arc<boxpilot_core::Engine>) {
-    let blocked = matches!(engine.status(), CoreStatus::Failed(m) if m.contains(boxpilot_core::engine::TUN_NEEDS_ADMIN));
+    let blocked = matches!(
+        engine.status(),
+        CoreStatus::Failed(boxpilot_core::CoreFailure::TunPermission)
+    );
     if let Some(apply) = apply {
         engine.update_settings(apply);
     }
@@ -502,7 +541,7 @@ pub struct MainView {
     scroll: Vec<ScrollHandle>,
     last_page: Page,
     last_theme: ThemePref,
-    last_accent: boxpilot_core::model::Accent,
+    last_accent: crate::preferences::Accent,
     /// Translucency, material and transparency last applied to the window.
     last_look: (bool, Backdrop, u32),
     _subscriptions: Vec<Subscription>,
@@ -511,10 +550,10 @@ pub struct MainView {
 impl MainView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        let settings = state.read(cx).engine.settings();
+        let settings = state.read(cx).desktop.settings();
         let subs = vec![
             cx.observe_in(&state, window, |this: &mut Self, state, window, cx| {
-                let settings = state.read(cx).engine.settings();
+                let settings = state.read(cx).desktop.settings();
                 if settings.theme != this.last_theme || settings.accent != this.last_accent {
                     this.last_theme = settings.theme;
                     this.last_accent = settings.accent;
@@ -529,8 +568,29 @@ impl MainView {
                     settings.transparency,
                 );
                 if look != this.last_look {
+                    // Update the existing tint without cycling DWM or rebuilding the blur.
+                    #[cfg(windows)]
+                    let retinted = look.0
+                        && this.last_look.0
+                        && this.last_look.1 == look.1
+                        && crate::frosted::retint(
+                            cx.theme().is_dark(),
+                            layout::transparency_tier_for(look.2),
+                        );
+                    #[cfg(not(windows))]
+                    let retinted = false;
                     this.last_look = look;
-                    apply_backdrop(&settings, cx.theme().is_dark(), window);
+                    if retinted {
+                        layout::set_surface_alpha(
+                            true,
+                            layout::is_glass(),
+                            layout::is_frosted(),
+                            look.2,
+                        );
+                    } else {
+                        apply_backdrop(&settings, cx.theme().is_dark(), window);
+                        layout::apply_scale(&settings, cx);
+                    }
                     // Text boxes are restyled for (or back from) a translucent window.
                     accent::apply(&settings, cx);
                     window.refresh();
@@ -541,7 +601,7 @@ impl MainView {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 if window.is_window_active() {
                     layout::refresh_system_scale();
-                    let settings = this.state.read(cx).engine.settings();
+                    let settings = this.state.read(cx).desktop.settings();
                     if layout::apply_scale(&settings, cx) {
                         window.refresh();
                     }
@@ -594,7 +654,6 @@ impl MainView {
         &self,
         page: Page,
         mica: bool,
-        glass: bool,
         m: layout::Metrics,
         window: &Window,
         cx: &mut Context<Self>,
@@ -623,23 +682,27 @@ impl MainView {
         let step = NAV_ITEM_H + NAV_GAP;
         let top = idx as f32 * step;
         let dark = t.is_dark();
-        let accent = if mica || glass {
-            if dark {
-                gpui_kit::white().opacity(0.11)
-            } else {
-                gpui_kit::black().opacity(0.065)
-            }
+        // Keep the active row neutral, even with a saturated system accent.
+        // The moving accent bar and active glyph carry selection together.
+        let accent = if dark {
+            gpui_kit::white().opacity(0.135)
         } else {
-            t.sidebar_accent
+            gpui_kit::black().opacity(if layout::frosted_style() { 0.085 } else { 0.07 })
         };
-        let status_bg = if mica || glass {
-            if dark {
-                gpui_kit::white().opacity(0.07)
-            } else {
-                gpui_kit::black().opacity(0.045)
-            }
+        let nav_radius = if layout::frosted_style() {
+            dp(9.)
         } else {
-            accent.opacity(0.5)
+            t.radius
+        };
+        let hover = if dark {
+            gpui_kit::white().opacity(0.072)
+        } else {
+            gpui_kit::black().opacity(0.04)
+        };
+        let status_bg = if dark {
+            gpui_kit::white().opacity(0.05)
+        } else {
+            gpui_kit::black().opacity(0.035)
         };
         let indicator = h_flex()
             .absolute()
@@ -647,9 +710,16 @@ impl MainView {
             .right_0()
             .h(dp(NAV_ITEM_H))
             .items_center()
-            .rounded(t.radius)
+            .rounded(nav_radius)
             .bg(accent)
-            .child(div().w(dp(3.)).h(dp(16.)).rounded_full().bg(t.primary))
+            .child(
+                div()
+                    .ml(dp(1.))
+                    .w(dp(3.))
+                    .h(dp(15.))
+                    .rounded_full()
+                    .bg(t.primary),
+            )
             .with_spring(
                 "nav-indicator",
                 SpringAnimation::new(anim::SNAPPY).to(dp(top)),
@@ -675,7 +745,7 @@ impl MainView {
                     d.justify_center()
                         .tooltip(move |window, cx| text_hint(title, window, cx))
                 })
-                .rounded(t.radius)
+                .rounded(nav_radius)
                 .cursor_pointer()
                 .text_sm()
                 .when(active, |d| {
@@ -683,13 +753,15 @@ impl MainView {
                         .font_weight(FontWeight::MEDIUM)
                 })
                 .when(!active, |d| {
-                    d.text_color(t.muted_foreground).hover(|d| {
-                        d.text_color(t.sidebar_foreground)
-                            .bg(t.sidebar_accent.opacity(0.4))
-                    })
+                    d.text_color(t.sidebar_foreground.opacity(if dark { 0.84 } else { 0.89 }))
+                        .hover(|d| d.text_color(t.sidebar_foreground).bg(hover))
                 })
                 .on_click(move |_, _, cx| state.update(cx, |s, cx| s.set_page(p, cx)))
-                .child(Self::page_icon(p).size(dp(16.)))
+                .child(Self::page_icon(p).size(dp(17.)).text_color(if active {
+                    t.primary
+                } else {
+                    t.muted_foreground
+                }))
                 .when(!compact, |d| {
                     d.child(
                         div()
@@ -747,7 +819,7 @@ impl MainView {
                     .pt(gpui_kit::px(chrome::SIDEBAR_TOP_INSET))
                     .child(
                         h_flex()
-                            .px_4()
+                            .px_3()
                             .when(compact, |d| d.px_0().justify_center())
                             .pt_3()
                             .pb_4()
@@ -760,13 +832,36 @@ impl MainView {
                                     v_flex()
                                         .min_w_0()
                                         .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child("BoxPilot"),
+                                            h_flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .whitespace_nowrap()
+                                                .child(
+                                                    div()
+                                                        .text_size(dp(15.))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child("BoxPilot"),
+                                                )
+                                                .when(cfg!(feature = "routing-preview"), |row| {
+                                                    row.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .px(dp(5.))
+                                                            .py(dp(1.))
+                                                            .text_size(dp(10.))
+                                                            .line_height(gpui_kit::relative(1.4))
+                                                            .rounded(dp(5.))
+                                                            .bg(t.sidebar_accent)
+                                                            .text_color(t.muted_foreground)
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .child("Preview"),
+                                                    )
+                                                }),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
+                                                .line_height(gpui_kit::relative(1.4))
                                                 .text_color(t.muted_foreground)
                                                 .truncate()
                                                 .child(version),
@@ -793,15 +888,8 @@ impl MainView {
                     .py_2()
                     .gap_2()
                     .items_center()
-                    .rounded(t.radius)
+                    .rounded(nav_radius)
                     .bg(status_bg)
-                    .when(glass, |d| {
-                        d.border_1().border_color(if dark {
-                            gpui_kit::white().opacity(0.08)
-                        } else {
-                            gpui_kit::black().opacity(0.06)
-                        })
-                    })
                     .when(compact, |d| d.justify_center().px_0())
                     .child(status_dot)
                     .when(!compact, |d| {
@@ -869,11 +957,11 @@ impl Render for MainView {
             (alpha > 0.0).then(|| t.background.opacity(alpha))
         } else if glass {
             if dark {
-                let alpha = layout::pick_tier([0.96, 0.82, 0.68, 0.54, 0.38]);
-                Some(gpui_kit::Hsla::from(gpui_kit::rgb(0x1C1E24)).opacity(alpha))
+                let alpha = layout::pick_tier([1.0, 0.90, 0.75, 0.59, 0.41]);
+                Some(gpui_kit::Hsla::from(gpui_kit::rgb(0x202127)).opacity(alpha))
             } else {
-                let alpha = layout::pick_tier([0.97, 0.84, 0.70, 0.56, 0.40]);
-                Some(gpui_kit::Hsla::from(gpui_kit::rgb(0xF7F8FA)).opacity(alpha))
+                let alpha = layout::pick_tier([1.00, 0.95, 0.90, 0.79, 0.62]);
+                Some(gpui_kit::Hsla::from(gpui_kit::rgb(0xF1F5FC)).opacity(alpha))
             }
         } else if dark {
             let alpha = layout::pick_tier([0.96, 0.42, 0.16, 0.00, 0.00]);
@@ -884,7 +972,7 @@ impl Render for MainView {
         };
 
         let m = layout::metrics(window);
-        let top_pad = 20.0;
+        let top_pad = 16.0;
         // Render the active page immediately at full opacity so switching pages
         // never flashes blank; each scrollable page keeps its own scroll offset.
         let body = if page == Page::Rules {
@@ -944,7 +1032,7 @@ impl Render for MainView {
             .text_color(fg)
             .when(!mica, |d| d.bg(sidebar_bg))
             .when_some(window_veil, |d, fill| d.bg(fill))
-            .child(self.render_sidebar(page, mica, glass, m, window, cx))
+            .child(self.render_sidebar(page, mica, m, window, cx))
             .child(
                 v_flex().flex_1().min_w_0().h_full().child(caption).child(
                     v_flex()

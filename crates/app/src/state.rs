@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
+use crate::desktop::{Desktop, DesktopEvent};
+use crate::preferences::Language;
 use boxpilot_core::clash_api::Traffic;
-use boxpilot_core::model::Language;
 use boxpilot_core::{CoreStatus, Engine, Event, Msg, NoticeKind};
 use gpui_kit::{AnyWindowHandle, App, Context, Entity, Global};
 
@@ -83,6 +84,7 @@ impl TrafficTrend {
 
 pub struct AppState {
     pub engine: Arc<Engine>,
+    pub desktop: Arc<Desktop>,
     pub page: Page,
     pub traffic: Traffic,
     pub trend: TrafficTrend,
@@ -100,6 +102,14 @@ pub struct AppState {
 }
 
 impl gpui_kit::EventEmitter<Page> for AppState {}
+
+/// Navigation within the single Rules page. The editor keeps its draft.
+pub enum RuleTarget {
+    Priority(String),
+    Groups,
+    Services,
+}
+impl gpui_kit::EventEmitter<RuleTarget> for AppState {}
 
 struct GlobalAppState(Entity<AppState>);
 impl Global for GlobalAppState {}
@@ -125,10 +135,11 @@ pub fn notice_text(msg: &Msg) -> String {
 }
 
 impl AppState {
-    pub fn new(engine: Arc<Engine>, language: Language) -> Self {
+    pub fn new(engine: Arc<Engine>, desktop: Arc<Desktop>, language: Language) -> Self {
         Self {
             sidebar_counts: sidebar_counts(&engine),
             engine,
+            desktop,
             page: Page::Dashboard,
             traffic: Traffic::default(),
             trend: TrafficTrend::default(),
@@ -155,6 +166,43 @@ impl AppState {
         Self::global(cx).read(cx).engine.clone()
     }
 
+    pub fn desktop(cx: &App) -> Arc<Desktop> {
+        Self::global(cx).read(cx).desktop.clone()
+    }
+
+    pub fn handle_desktop_event(&mut self, event: DesktopEvent, cx: &mut Context<Self>) {
+        match event {
+            DesktopEvent::Notice(kind, msg) => {
+                self.handle_events(vec![Event::Notice(kind, msg)], cx)
+            }
+            DesktopEvent::Update => {
+                if self.page == Page::Settings {
+                    cx.emit(Page::Settings);
+                }
+            }
+            DesktopEvent::Preferences => {
+                let settings = self.desktop.settings();
+                cx.set_reduce_motion(settings.reduce_motion);
+
+                let language = settings.language;
+                if language != self.language {
+                    self.language = language;
+                    crate::i18n::set_language(language);
+                    if let Some(tray) = &mut self.tray {
+                        tray.relabel();
+                    }
+                    self.sync_tray();
+                    if let Some(window) = self.window {
+                        let _ = window.update(cx, |_, window, _| window.refresh());
+                    }
+                }
+
+                cx.emit(self.page);
+                cx.notify();
+            }
+        }
+    }
+
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
@@ -164,6 +212,11 @@ impl AppState {
             cx.emit(page);
             cx.notify();
         }
+    }
+
+    pub fn open_rules(&mut self, target: RuleTarget, cx: &mut Context<Self>) {
+        self.set_page(Page::Rules, cx);
+        cx.emit(target);
     }
 
     /// Navigates to the Proxies page and focuses a specific group tab.
@@ -184,7 +237,6 @@ impl AppState {
         let mut refresh_shell = events
             .iter()
             .any(|e| matches!(e, Event::Settings | Event::Status | Event::CoreInfo));
-        let settings_changed = events.iter().any(|e| matches!(e, Event::Settings));
         if events.iter().any(|e| {
             matches!(
                 e,
@@ -207,25 +259,8 @@ impl AppState {
                 }
                 Event::Log => self.log_rev += 1,
                 Event::Notice(kind, msg) => notices.push((kind, msg)),
-                Event::Settings => {
-                    cx.set_reduce_motion(self.engine.settings().reduce_motion);
-                    tray_dirty = true;
-                }
-                Event::Status => tray_dirty = true,
+                Event::Settings | Event::Status => tray_dirty = true,
                 _ => {}
-            }
-        }
-        if settings_changed {
-            let language = self.engine.settings().language;
-            if language != self.language {
-                self.language = language;
-                crate::i18n::set_language(language);
-                if let Some(tray) = &mut self.tray {
-                    tray.relabel();
-                }
-                if let Some(window) = self.window {
-                    let _ = window.update(cx, |_, window, _| window.refresh());
-                }
             }
         }
         if tray_dirty {
@@ -258,7 +293,12 @@ impl AppState {
         let status = self.engine.status();
         let s = self.engine.settings();
         let tooltip = format!(
-            "BoxPilot — {} · {}{}",
+            "{} — {} · {}{}",
+            if self.engine.is_isolated() {
+                concat!("BoxPilot · Preview ", env!("CARGO_PKG_VERSION"))
+            } else {
+                "BoxPilot"
+            },
             status_text(&status),
             crate::ui::widgets::mode_label(s.mode),
             if s.system_proxy && status.is_running() {
@@ -297,7 +337,15 @@ fn sidebar_counts(engine: &Engine) -> (usize, usize) {
                 })
         })
         .count();
-    let rule_count = engine.rule_providers().iter().filter(|p| p.enabled).count() + custom_count;
+    let rule_count = engine.rule_providers().iter().filter(|p| p.enabled).count()
+        + custom_count
+        + engine
+            .settings()
+            .routing
+            .rules
+            .iter()
+            .filter(|r| r.enabled)
+            .count();
 
     (sub_count, rule_count)
 }
@@ -322,7 +370,6 @@ fn should_refresh(page: Page, events: &[Event], elapsed: std::time::Duration) ->
             Event::CoreInfo | Event::CoreDownload => {
                 matches!(page, Page::Dashboard | Page::Proxies | Page::Settings)
             }
-            Event::Update => page == Page::Settings,
             Event::Notice(..) => page == Page::Subscriptions,
         })
 }
@@ -334,7 +381,7 @@ mod tests {
 
     #[test]
     fn motion_preference_survives_restart_and_defaults_for_existing_settings() {
-        use boxpilot_core::model::Settings;
+        use crate::preferences::DesktopSettings as Settings;
         let mut settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(!settings.reduce_motion);
         settings.reduce_motion = true;
@@ -382,7 +429,7 @@ mod tests {
 
     #[test]
     fn legacy_font_settings_preserve_other_preferences() {
-        use boxpilot_core::model::{Settings, UiFont};
+        use crate::preferences::{DesktopSettings as Settings, UiFont};
         let settings: Settings =
             serde_json::from_str(r#"{"ui_font":"google_sans","ui_scale":115}"#).unwrap();
         assert_eq!(settings.ui_font, UiFont::System);

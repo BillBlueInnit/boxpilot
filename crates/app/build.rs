@@ -24,7 +24,7 @@ fn write_ico(path: &std::path::Path) -> std::io::Result<()> {
                     dib.extend_from_slice(&[rgba[i + 2], rgba[i + 1], rgba[i], rgba[i + 3]]);
                 }
             }
-            let mask_row = ((s + 31) / 32 * 4) as usize;
+            let mask_row = (s.div_ceil(32) * 4) as usize;
             dib.extend(std::iter::repeat_n(0u8, mask_row * s as usize));
             dib
         })

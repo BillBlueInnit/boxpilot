@@ -110,18 +110,17 @@ impl Tray {
             }
         }));
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            let show = match e {
+            let show = matches!(
+                e,
                 TrayIconEvent::Click {
                     button: MouseButton::Left,
                     button_state: MouseButtonState::Up,
                     ..
-                } => true,
-                TrayIconEvent::DoubleClick {
+                } | TrayIconEvent::DoubleClick {
                     button: MouseButton::Left,
                     ..
-                } => true,
-                _ => false,
-            };
+                }
+            );
             if show {
                 on_action(TrayAction::Show);
             }
@@ -178,6 +177,10 @@ impl Tray {
         self.toggle_core.set_enabled(!busy);
         for (m, item) in &self.modes {
             item.set_checked(*m == mode);
+        }
+        if cfg!(feature = "routing-preview") {
+            self.system_proxy.set_enabled(false);
+            self.tun.set_enabled(false);
         }
         self.system_proxy.set_checked(system_proxy);
         self.tun.set_checked(tun);

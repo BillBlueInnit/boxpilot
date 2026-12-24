@@ -1,0 +1,39 @@
+name: Prepare sing-box
+description: Download and unpack the same sing-box distribution for CI and live proxy tests
+inputs:
+  platform:
+    description: OS and architecture suffix of the upstream asset
+    required: true
+  ext:
+    description: Archive extension
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PLATFORM: ${{ inputs.platform }}
+        EXT: ${{ inputs.ext }}
+      run: |
+        set -euo pipefail
+        tag=$(gh api repos/SagerNet/sing-box/releases/latest --jq .tag_name)
+        tag=${tag#v}
+        test -n "$tag"
+        name="sing-box-${tag}-${PLATFORM}"
+        curl --retry 4 --retry-all-errors -fsSL -o "core.${EXT}" \
+          "https://github.com/SagerNet/sing-box/releases/download/v${tag}/${name}.${EXT}"
+        mkdir core
+        if [ "${EXT}" = "zip" ]; then
+          pwsh -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath 'core.zip' -DestinationPath 'core' -ErrorAction Stop"
+        else
+          tar -xzf core.tar.gz -C core
+        fi
+        bin=$(find "$PWD/core" -type f \( -name sing-box -o -name sing-box.exe \) | head -n1)
+        test -n "$bin"
+        chmod +x "$bin"
+        "$bin" version
+        if [ "$RUNNER_OS" = Windows ]; then
+          bin=$(cygpath -m "$bin")
+        fi
+        echo "SING_BOX=$bin" >> "$GITHUB_ENV"

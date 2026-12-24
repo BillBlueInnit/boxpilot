@@ -252,6 +252,7 @@ impl Render for LogsPage {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .line_height(gpui_kit::relative(1.4))
                                 .truncate()
                                 .text_color(if l.level >= LogLevel::Warn { c } else { fg })
                                 .child(SharedString::from(l.message.clone())),

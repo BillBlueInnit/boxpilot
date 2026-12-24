@@ -40,7 +40,7 @@ Download BoxPilot for your platform from
 Or build it yourself:
 
 ```
-cargo run --release -p boxpilot
+cargo run --locked --release -p boxpilot
 ```
 
 Then:
@@ -78,9 +78,9 @@ The step-by-step guide is in [docs/usage.md](docs/usage.md). Data lives in the f
   quickest nodes) — each optionally limited to one region.
 - **Speed test**: download speed and real latency (a fresh HTTPS request through the node) per node
   or for all shown nodes, through a separate local probe so your selection is untouched.
-- **Rules**: laid out from top to bottom in exact matching order (**Custom rules → Routing rule-sets → Default fallback**), with one-click preset profiles (**Recommended Daily**, **Minimal Bypass CN**, **Streaming & Gaming**, **Direct First**), an inline **Rule match tester**, and a built-in **Service library** (AI, YouTube, Netflix, Disney+, Telegram, GitHub, Steam, Bilibili…). Create named **custom rule groups** with drag-and-drop organization and optional **own node groups** on the Proxies page — kept in sync with `CustomRule.list` (`#!group` sections) and addable by right-clicking any connection. Also imports external sing-box `.srs` / `.json`, Clash rule providers (`payload:` YAML, domain / ipcidr / classical) and ACL4SSR `.list` / `.ini` (e.g. ACL4SSR_Online_Full) rule-sets, each routable to Proxy, Direct, Reject or its own node group and editable in your text editor with automatic reload on save.
-- **DNS**: DoH/DoT/DoQ/UDP, FakeIP, IPv6. Rule-sets are cached by the app and handed to sing-box as
-  local files, so a blocked GitHub or a dead node never stops the core from starting.
+- **Rules.** Start with a profile, then add exceptions for a domain, IP range, service or process. Manual rules and imported sets take precedence over presets. [Check a route](docs/usage.md#routing) before connecting.
+- **Node pools.** Pin a site to one node, reserve that node, or let multiple rules share a filtered pool. Combine region, subscription, protocol and name filters. Each rule can use its own selection strategy.
+- **DNS.** Choose DNS servers, FakeIP and IPv6 settings. BoxPilot caches rule sets for the core to load locally.
 - **App**: English, 简体中文, 繁體中文 and Русский (follows the system language, switchable
   live); run as administrator (login start through a highest-privilege scheduled task, so no UAC
   prompt); tray icon with mode/system-proxy/TUN toggles, close to tray, single instance, launch at
@@ -89,13 +89,8 @@ The step-by-step guide is in [docs/usage.md](docs/usage.md). Data lives in the f
   **Source Han Sans**), and a seamless translucent window (Windows 11 **Mica**, **Mica Alt**, **Acrylic**,
   or custom GPU **Frosted** vibrancy with 5 transparency tiers from Solid to Ultra; system blur on macOS
   and KDE Plasma).
-- **Proxies page**: a country code on every node — from the node name (flag, place, code), else a
-  GeoIP lookup of the server, else (anycast/CDN or private addresses) the exit IP checked through
-  that node. Lightweight mode unloads the UI while the app sits in the tray.
-- **App updates**: checks GitHub Releases once a day; install automatically, just remind, or never
-  notify (Settings → Updates). Updates replace the executable in place and apply on restart.
-- **Motion**: every transition is a damped spring (GPUI's analytic solver), so movement eases and
-  settles like a physical object, keeps its velocity when interrupted and respects "reduce motion".
+- **Node regions.** A measured exit takes precedence over hints in the node name and the server’s GeoIP location. A region preference can fall back to other nodes. Set a pool filter to restrict membership.
+- **Updates and display.** Configure app updates in Settings. Choose a theme, adjust transparency or reduce motion. Package-managed Linux installations update through their package manager.
 
 ## Platforms
 
@@ -134,8 +129,9 @@ check (`boxpilot --smoke-test`).
 match the workspace version in `Cargo.toml`:
 
 ```
-git tag v1.0.0
-git push origin v1.0.0
+version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="boxpilot") | .version')
+git tag -a "v$version" -m "BoxPilot v$version"
+git push origin "v$version"
 ```
 
 It attaches `BoxPilot-<version>-<platform>.zip|tar.gz` for Windows x64, macOS arm64 and
@@ -145,9 +141,9 @@ Linux x64 — the names the in-app updater looks for — plus a `.dmg` for macOS
 
 | Path | What it does |
 | --- | --- |
-| `crates/core` | No UI. Converter (`convert/`), config generator (`config.rs`), engine with the process lifecycle, scheduler and updates (`engine.rs`), Clash API client, core downloader and Windows integration (`sys.rs`). |
-| `crates/core` (`rules.rs`) | Rule-set conversion (Clash / ACL4SSR → sing-box) and ACL4SSR `.ini` parsing. |
-| `crates/app` | GPUI front end: pages in `src/ui/`, springs in `ui/anim.rs`, translations in `i18n.rs`, tray, single instance, window handling. |
+| `crates/core` | Subscription conversion, configuration, engine services (`src/engine/`), Clash API, sing-box installation and OS integration. |
+| [routing.rs](crates/core/src/routing.rs) · [rules.rs](crates/core/src/rules.rs) | Match conditions, pool membership, node reservations and rule-set conversion. |
+| `crates/app` | GPUI pages, tray and window management, translations, desktop preferences (`desktop.json`) and BoxPilot updates. |
 
 `cargo test -p boxpilot-core` runs the converter and config tests. To validate generated configs
 against a real core:

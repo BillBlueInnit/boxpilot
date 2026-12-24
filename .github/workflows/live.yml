@@ -10,6 +10,7 @@ on:
     paths:
       - 'crates/core/**'
       - '.github/workflows/live.yml'
+      - '.github/actions/prepare-sing-box/**'
   workflow_dispatch:
 
 concurrency:
@@ -41,21 +42,10 @@ jobs:
         run: cargo build --release --locked -p boxpilot-core --example platform_live
 
       - name: Download the sing-box core
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-            https://api.github.com/repos/SagerNet/sing-box/releases/latest | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p')
-          name="sing-box-${tag}-${{ matrix.singbox }}"
-          curl -fsSL -o "core.${{ matrix.ext }}" \
-            "https://github.com/SagerNet/sing-box/releases/download/v${tag}/${name}.${{ matrix.ext }}"
-          mkdir core
-          if [ "${{ matrix.ext }}" = "zip" ]; then unzip -q core.zip -d core; else tar -xzf core.tar.gz -C core; fi
-          bin=$(find "$PWD/core" -type f \( -name sing-box -o -name sing-box.exe \) | head -n1)
-          chmod +x "$bin"
-          echo "SING_BOX=$bin" >> "$GITHUB_ENV"
+        uses: ./.github/actions/prepare-sing-box
+        with:
+          platform: ${{ matrix.singbox }}
+          ext: ${{ matrix.ext }}
 
       - name: System proxy
         if: runner.os != 'Linux'

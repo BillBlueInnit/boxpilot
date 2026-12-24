@@ -58,7 +58,7 @@ pub(crate) async fn download(
 }
 
 /// Extracts selected basenames only, keeping their aggregate uncompressed size bounded.
-pub(crate) fn extract<R: Read + Seek>(
+pub fn extract<R: Read + Seek>(
     reader: R,
     archive_name: &str,
     dir: &Path,

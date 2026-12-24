@@ -51,148 +51,6 @@ impl TunStack {
     }
 }
 
-/// UI language. `System` follows the Windows display language.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
-pub enum Language {
-    #[default]
-    System,
-    #[serde(rename = "en")]
-    English,
-    #[serde(rename = "zh-CN")]
-    SimplifiedChinese,
-    #[serde(rename = "zh-TW")]
-    TraditionalChinese,
-    #[serde(rename = "ru")]
-    Russian,
-}
-
-impl Language {
-    pub const ALL: [Language; 5] = [
-        Language::System,
-        Language::English,
-        Language::SimplifiedChinese,
-        Language::TraditionalChinese,
-        Language::Russian,
-    ];
-
-    /// The language's own name.
-    pub fn native_name(&self) -> &'static str {
-        match self {
-            Language::System => "System",
-            Language::English => "English",
-            Language::SimplifiedChinese => "简体中文",
-            Language::TraditionalChinese => "繁體中文",
-            Language::Russian => "Русский",
-        }
-    }
-
-    /// Maps a BCP-47 locale such as `zh-TW` or `ru-RU` to a supported language.
-    pub fn from_locale(locale: &str) -> Language {
-        let l = locale.to_ascii_lowercase().replace('_', "-");
-        if l.starts_with("zh") {
-            if l.contains("hant") || l.ends_with("-tw") || l.ends_with("-hk") || l.ends_with("-mo")
-            {
-                Language::TraditionalChinese
-            } else {
-                Language::SimplifiedChinese
-            }
-        } else if l.starts_with("ru") {
-            Language::Russian
-        } else {
-            Language::English
-        }
-    }
-}
-
-/// Which graphics processor renders the UI. Applied at start-up.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum GpuPreference {
-    /// The operating system's choice.
-    #[default]
-    Auto,
-    /// The integrated GPU, to save battery.
-    PowerSaving,
-    /// The discrete GPU.
-    HighPerformance,
-    /// No GPU: render on the CPU (Linux / Mesa only).
-    Software,
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ThemePref {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
-
-/// Theme colour for buttons, switches, selections and focus.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum Accent {
-    /// The accent chosen in the OS (Blue when it can't be read).
-    #[default]
-    System,
-    Blue,
-    Teal,
-    Green,
-    Violet,
-    Pink,
-    Orange,
-    /// Black and white.
-    Graphite,
-}
-
-impl Accent {
-    pub const ALL: [Accent; 8] = [
-        Self::System,
-        Self::Blue,
-        Self::Teal,
-        Self::Green,
-        Self::Violet,
-        Self::Pink,
-        Self::Orange,
-        Self::Graphite,
-    ];
-}
-
-/// Window material behind translucent surfaces (Windows 11).
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum Backdrop {
-    /// Tinted by the desktop wallpaper.
-    Mica,
-    /// Mica with a stronger wallpaper tint (the default: more colour shows).
-    #[default]
-    MicaAlt,
-    /// Blurs whatever is behind the window.
-    Acrylic,
-    /// macOS-style smooth frosted glass (Windows 11 only).
-    Frosted,
-}
-
-impl Backdrop {
-    pub const ALL: [Backdrop; 4] = [Self::Mica, Self::MicaAlt, Self::Acrylic, Self::Frosted];
-}
-
-/// Primary UI typeface preference (applied live without restart).
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum UiFont {
-    /// Follow the operating system's native UI typeface (Segoe UI Variable / SF Pro / system sans).
-    #[default]
-    #[serde(alias = "google_sans")]
-    System,
-    /// Source Han Sans / Noto Sans SC (思源黑体) for unified CJK + Latin typography.
-    SourceHanSans,
-}
-
-impl UiFont {
-    pub const ALL: [UiFont; 2] = [Self::System, Self::SourceHanSans];
-}
-
 /// How the Auto group picks its node.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -211,19 +69,6 @@ pub enum AutoStrategy {
 impl AutoStrategy {
     pub const ALL: [AutoStrategy; 4] =
         [Self::Quickest, Self::Steady, Self::Ordered, Self::Bandwidth];
-}
-
-/// What to do when a newer BoxPilot is published.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum UpdateMode {
-    /// Download and install in the background; it runs from the next start.
-    Auto,
-    /// Only tell the user.
-    #[default]
-    Notify,
-    /// Never check.
-    Off,
 }
 
 /// How a subscription download should be routed.
@@ -251,7 +96,7 @@ impl UpdateVia {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
-pub struct Settings {
+pub struct EngineSettings {
     // Inbound
     pub mixed_port: u16,
     pub allow_lan: bool,
@@ -292,9 +137,10 @@ pub struct Settings {
     pub geosite_url: String,
     pub geoip_url: String,
     /// A copy of `CustomRule.list` for building the config; the file is what counts.
+    #[serde(skip_serializing)]
     pub custom_rules: String,
-    /// Connections page: column widths the user dragged to (empty: defaults).
-    pub conn_columns: Vec<f32>,
+    #[serde(skip_serializing_if = "crate::routing::Routing::is_empty")]
+    pub routing: crate::routing::Routing,
 
     // Core
     pub core_path: String,
@@ -333,44 +179,15 @@ pub struct Settings {
     pub clear_proxy_at_login: bool,
     /// Relaunch elevated on start (needed for TUN); login start uses a scheduled task.
     pub run_as_admin: bool,
-    pub language: Language,
-    pub start_minimized: bool,
     pub auto_start_core: bool,
-    pub close_to_tray: bool,
-    /// Closing to the tray destroys the window to free UI memory; the proxy keeps running.
-    pub lightweight: bool,
-    pub theme: ThemePref,
-    pub accent: Accent,
-    /// Windows 11 Mica backdrop behind the sidebar.
-    pub mica: bool,
-    pub backdrop: Backdrop,
-    /// How much of the backdrop shows through pages and cards, in percent.
-    pub transparency: u32,
-    /// Primary UI typeface (System / Source Han Sans).
-    pub ui_font: UiFont,
-    pub gpu: GpuPreference,
-    pub update_mode: UpdateMode,
-    /// Unix time of the last update check.
-    pub last_update_check: i64,
-    /// Interface size in percent; 0 follows the OS text-size setting.
-    pub ui_scale: u32,
-    pub reduce_motion: bool,
-    /// Window position and size from the last session (logical pixels).
-    pub window: Option<SavedWindow>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-pub struct SavedWindow {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-    pub maximized: bool,
 }
 
 pub const DEFAULT_BYPASS: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
 
-impl Default for Settings {
+/// Compatibility name for callers using the original network settings API.
+pub type Settings = EngineSettings;
+
+impl Default for EngineSettings {
     fn default() -> Self {
         Self {
             mixed_port: 7890,
@@ -403,7 +220,7 @@ impl Default for Settings {
                 "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-{name}.srs"
                     .into(),
             custom_rules: String::new(),
-            conn_columns: Vec::new(),
+            routing: Default::default(),
             core_path: String::new(),
             log_level: "info".into(),
             record_logs: true,
@@ -425,23 +242,7 @@ impl Default for Settings {
             launch_at_login: false,
             clear_proxy_at_login: false,
             run_as_admin: false,
-            language: Language::System,
-            start_minimized: false,
             auto_start_core: true,
-            close_to_tray: true,
-            lightweight: true,
-            theme: ThemePref::System,
-            accent: Accent::System,
-            mica: true,
-            backdrop: Backdrop::MicaAlt,
-            transparency: 40,
-            ui_font: UiFont::System,
-            gpu: GpuPreference::Auto,
-            update_mode: UpdateMode::Notify,
-            last_update_check: 0,
-            ui_scale: 0,
-            reduce_motion: false,
-            window: None,
         }
     }
 }

@@ -1,17 +1,19 @@
-//! Windows 11 macOS-style GPU compositor vibrancy engine.
+//! Windows material underlays. Acrylic uses DWM blur with one plain
+//! colour brush for light-mode contrast. Only Frosted builds a blur effect.
 //!
 //! GPUI attaches its premultiplied-alpha DXGI swapchain to the window's
 //! `topmost = true` DirectComposition slot. This module attaches a pure
 //! `Windows.UI.Composition` visual tree to the free `topmost = false` slot
-//! directly underneath GPUI:
+//! directly underneath GPUI. Frosted uses two visuals:
 //!
 //! 1. `blur_visual`: live `HostBackdropBrush` → Direct2D `Saturation` → Direct2D
-//!    `GaussianBlur` (28 px, `Hard` border mode) — zero Windows Acrylic grain noise,
+//!    `GaussianBlur` (30 px, `Hard` border mode) — zero Windows Acrylic grain noise,
 //!    smooth wide-radius macOS blur, subtle vibrancy color boost.
-//! 2. `tint_visual`: clean porcelain white (Light) or deep neutral charcoal (Dark)
+//! 2. `tint_visual`: a spatially varying light or dark
 //!    luminosity veil composited on the GPU *under* GPUI's swapchain so GPUI never
 //!    stacks two translucent light fills (preventing grey card compositing).
 
+use crate::preferences::Backdrop;
 use std::cell::RefCell;
 use std::sync::Mutex;
 
@@ -24,7 +26,8 @@ use windows::System::DispatcherQueueController;
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionBrush, CompositionEffectSourceParameter, Compositor, ContainerVisual, SpriteVisual,
+    CompositionBrush, CompositionColorBrush, CompositionColorGradientStop,
+    CompositionEffectSourceParameter, Compositor, ContainerVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, HWND};
 use windows::Win32::Graphics::Direct2D::{
@@ -39,19 +42,29 @@ use windows::Win32::System::WinRT::{
 };
 use windows_core::{GUID, HSTRING, Interface, PCWSTR, Result, implement};
 
-/// macOS-matched Gaussian blur standard deviation (px) and vibrancy saturation.
-/// `30 px` matches macOS `NSVisualEffectView` softness — grain-free while
-/// letting wallpaper gradients and silhouettes glow clearly at Clear / Ultra.
+/// A single grain-free blur per window. Changing opacity never changes its radius.
 const BLUR_STD_DEV: f32 = 30.0;
-const LIGHT_SATURATION: f32 = 1.60;
-const DARK_SATURATION: f32 = 1.60;
+const LIGHT_SATURATION: f32 = 1.26;
+const DARK_SATURATION: f32 = 1.27;
 
-/// Per-tier compositor tint alpha `[Solid, Subtle, Balanced, Clear, Ultra]`.
-/// Light and Dark share the same perceived transparency curve (Light sits
-/// 0.02 lower so that once the subtle white card lift is added on top, Light
-/// and Dark feel optically identical at every tier, matching macOS).
-const LIGHT_TINT_ALPHA: [f32; 5] = [0.95, 0.70, 0.48, 0.28, 0.12];
-const DARK_TINT_ALPHA: [f32; 5] = [0.95, 0.72, 0.50, 0.30, 0.14];
+// The navigation side admits more colour than the reading surface. These are
+// opacities, not the percentages stored in desktop.json. One linear brush
+// interpolates them for the entire window, including during live resize.
+const LIGHT_TINT: [[u8; 3]; 5] = [
+    [255, 255, 255],
+    [243, 249, 250],
+    [225, 240, 244],
+    [196, 222, 230],
+    [146, 180, 193],
+];
+const DARK_TINT: [[u8; 3]; 5] = [
+    [255, 255, 255],
+    [230, 239, 245],
+    [184, 212, 221],
+    [149, 176, 191],
+    [98, 124, 141],
+];
+const STOPS: [f32; 3] = [0.0, 0.35, 1.0];
 
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
 struct SaturationEffect {
@@ -171,21 +184,59 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
     }
 }
 
-struct FrostedState {
+// DWM already samples, blurs and textures the desktop. Bring up the light
+// background rather than masking it with nearly opaque white cards.
+pub(crate) fn acrylic_tint(tier: usize) -> Color {
+    Color {
+        A: [255, 213, 166, 112, 68][tier.min(4)],
+        R: 248,
+        G: 249,
+        B: 252,
+    }
+}
+
+/// Limit wallpaper colour without stacking a second blur or GPUI alpha fills.
+fn mica_tint(dark: bool, tier: usize, alt: bool) -> Color {
+    let [r, g, b] = if dark { [39, 40, 45] } else { [247, 248, 251] };
+    let levels = match (dark, alt) {
+        (true, true) => [255, 224, 178, 120, 62],
+        (true, false) => [255, 208, 154, 96, 44],
+        (false, true) => [255, 203, 144, 84, 35],
+        (false, false) => [255, 185, 118, 66, 25],
+    };
+    Color {
+        A: levels[tier.min(4)],
+        R: r,
+        G: g,
+        B: b,
+    }
+}
+
+enum Underlay {
+    Flat(Backdrop, CompositionColorBrush),
+    Frosted {
+        blur: SpriteVisual,
+        stops: [CompositionColorGradientStop; 3],
+    },
+}
+
+struct MaterialState {
     _queue: Option<DispatcherQueueController>,
     compositor: Compositor,
     target_hwnd: isize,
     target: Option<DesktopWindowTarget>,
     _root: Option<ContainerVisual>,
-    blur_visual: Option<SpriteVisual>,
-    tint_visual: Option<SpriteVisual>,
+    layer: Option<Underlay>,
+    applied: Option<(bool, usize)>,
+    #[cfg(test)]
+    builds: usize,
 }
 
 thread_local! {
-    static STATE: RefCell<Option<FrostedState>> = const { RefCell::new(None) };
+    static STATE: RefCell<Option<MaterialState>> = const { RefCell::new(None) };
 }
 
-fn ensure_state(slot: &mut Option<FrostedState>) -> Result<&mut FrostedState> {
+fn ensure_state(slot: &mut Option<MaterialState>) -> Result<&mut MaterialState> {
     if slot.is_none() {
         let options = DispatcherQueueOptions {
             dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
@@ -194,14 +245,16 @@ fn ensure_state(slot: &mut Option<FrostedState>) -> Result<&mut FrostedState> {
         };
         let queue = unsafe { CreateDispatcherQueueController(options) }.ok();
         let compositor = Compositor::new()?;
-        *slot = Some(FrostedState {
+        *slot = Some(MaterialState {
             _queue: queue,
             compositor,
             target_hwnd: 0,
             target: None,
             _root: None,
-            blur_visual: None,
-            tint_visual: None,
+            layer: None,
+            applied: None,
+            #[cfg(test)]
+            builds: 0,
         });
     }
     Ok(slot.as_mut().unwrap())
@@ -241,113 +294,342 @@ fn build_vibrancy_brush(
     effect_brush.cast()
 }
 
-fn tint_color(dark: bool, tier: usize) -> Color {
-    let idx = tier.min(4);
-    let alpha = if dark {
-        DARK_TINT_ALPHA[idx]
+fn tint_color(dark: bool, tier: usize, stop: usize) -> Color {
+    let (opacity, rgb) = if dark {
+        (DARK_TINT, [[30, 35, 46], [29, 31, 38], [32, 32, 36]])
     } else {
-        LIGHT_TINT_ALPHA[idx]
+        (
+            LIGHT_TINT,
+            [[233, 243, 255], [246, 247, 252], [249, 248, 251]],
+        )
     };
-    let a = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-    if dark {
-        // Neutral macOS smoked charcoal (lets warm/cool desktop light breathe through).
-        Color {
-            A: a,
-            R: 0x24,
-            G: 0x25,
-            B: 0x29,
-        }
-    } else {
-        // Soft neutral porcelain frost matching macOS Light vibrancy.
-        Color {
-            A: a,
-            R: 0xF4,
-            G: 0xF5,
-            B: 0xF7,
-        }
+    let [r, g, b] = rgb[stop];
+    Color {
+        A: opacity[tier.min(4)][stop],
+        R: r,
+        G: g,
+        B: b,
     }
 }
 
-fn ensure_target(st: &mut FrostedState, raw_hwnd: *mut std::ffi::c_void) -> Result<()> {
+fn ensure_target(
+    st: &mut MaterialState,
+    raw_hwnd: *mut std::ffi::c_void,
+    material: Backdrop,
+) -> Result<()> {
     let hwnd_key = raw_hwnd as isize;
-    let hwnd = HWND(raw_hwnd);
-    if st.target_hwnd != hwnd_key
-        || st.target.is_none()
-        || st.blur_visual.is_none()
-        || st.tint_visual.is_none()
+    if st.target_hwnd == hwnd_key
+        && st.target.is_some()
+        && st.layer.as_ref().is_some_and(|l| match l {
+            Underlay::Flat(m, _) => *m == material,
+            Underlay::Frosted { .. } => material == Backdrop::Frosted,
+        })
     {
-        if let Some(old) = st.target.take() {
-            let _ = old.SetRoot(None);
-        }
-        let interop: ICompositorDesktopInterop = st.compositor.cast()?;
-        // isTopmost = false places our visuals directly behind GPUI's
-        // topmost = true swapchain on the exact same HWND.
-        let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false) }?;
-        let root = st.compositor.CreateContainerVisual()?;
-        root.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-
-        let blur_visual = st.compositor.CreateSpriteVisual()?;
-        blur_visual.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-
-        let tint_visual = st.compositor.CreateSpriteVisual()?;
-        tint_visual.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-
-        let children = root.Children()?;
-        children.InsertAtTop(&blur_visual)?;
-        children.InsertAtTop(&tint_visual)?;
-        target.SetRoot(&root)?;
-
-        st.target_hwnd = hwnd_key;
-        st.target = Some(target);
-        st._root = Some(root);
-        st.blur_visual = Some(blur_visual);
-        st.tint_visual = Some(tint_visual);
+        return Ok(());
     }
+    st.detach();
+    let interop: ICompositorDesktopInterop = st.compositor.cast()?;
+    // The GPUI swapchain occupies the topmost slot of this same HWND.
+    let target = unsafe { interop.CreateDesktopWindowTarget(HWND(raw_hwnd), false) }?;
+    let root = st.compositor.CreateContainerVisual()?;
+    let full = Vector2 { X: 1.0, Y: 1.0 };
+    root.SetRelativeSizeAdjustment(full)?;
+    let children = root.Children()?;
+    let tint_visual = st.compositor.CreateSpriteVisual()?;
+    tint_visual.SetRelativeSizeAdjustment(full)?;
+    let layer = if material != Backdrop::Frosted {
+        let brush = st.compositor.CreateColorBrush()?;
+        tint_visual.SetBrush(&brush)?;
+        Underlay::Flat(material, brush)
+    } else {
+        let blur = st.compositor.CreateSpriteVisual()?;
+        blur.SetRelativeSizeAdjustment(full)?;
+        children.InsertAtTop(&blur)?;
+        let gradient = st.compositor.CreateLinearGradientBrush()?;
+        gradient.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+        gradient.SetEndPoint(Vector2 { X: 1.0, Y: 0.08 })?;
+        let collection = gradient.ColorStops()?;
+        let make_stop = |offset| -> Result<CompositionColorGradientStop> {
+            let stop = st
+                .compositor
+                .CreateColorGradientStopWithOffsetAndColor(offset, Color::default())?;
+            collection.Append(&stop)?;
+            Ok(stop)
+        };
+        let [a, b, c] = STOPS;
+        let tint = [make_stop(a)?, make_stop(b)?, make_stop(c)?];
+        tint_visual.SetBrush(&gradient)?;
+
+        Underlay::Frosted { blur, stops: tint }
+    };
+    children.InsertAtTop(&tint_visual)?;
+    target.SetRoot(&root)?;
+    st.target_hwnd = hwnd_key;
+    st.target = Some(target);
+    st._root = Some(root);
+    st.layer = Some(layer);
     Ok(())
+}
+
+impl MaterialState {
+    fn set_appearance(&mut self, dark: bool, tier: usize) -> Result<()> {
+        let tier = tier.min(4);
+        if self.applied == Some((dark, tier)) {
+            return Ok(());
+        }
+        match self
+            .layer
+            .as_ref()
+            .ok_or_else(|| windows_core::Error::from(E_INVALIDARG))?
+        {
+            Underlay::Flat(material @ (Backdrop::Mica | Backdrop::MicaAlt), brush) => {
+                brush.SetColor(mica_tint(dark, tier, *material == Backdrop::MicaAlt))?;
+            }
+            Underlay::Flat(_, brush) => {
+                if dark {
+                    return Err(E_INVALIDARG.into());
+                }
+                brush.SetColor(acrylic_tint(tier))?;
+            }
+            Underlay::Frosted { blur, stops } => {
+                if self.applied.is_none_or(|(previous, _)| previous != dark) {
+                    let brush = build_vibrancy_brush(&self.compositor, dark, BLUR_STD_DEV)?;
+                    blur.SetBrush(&brush)?;
+                    #[cfg(test)]
+                    {
+                        self.builds += 1;
+                    }
+                }
+                for (i, stop) in stops.iter().enumerate() {
+                    stop.SetColor(tint_color(dark, tier, i))?;
+                }
+            }
+        }
+        self.applied = Some((dark, tier));
+        Ok(())
+    }
+
+    fn detach(&mut self) {
+        if let Some(target) = self.target.take() {
+            let _ = target.SetRoot(None);
+        }
+        self._root = None;
+        self.layer = None;
+        self.applied = None;
+        self.target_hwnd = 0;
+    }
+}
+
+/// Change transparency in place without replacing the target or any effects.
+pub fn retint(dark: bool, tier: usize) -> bool {
+    STATE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let Some(st) = slot.as_mut() else {
+            return false;
+        };
+        st.applied.is_some_and(|(theme, _)| theme == dark) && st.set_appearance(dark, tier).is_ok()
+    })
 }
 
 /// Activates or updates the GPU compositor vibrancy layer underneath `hwnd`.
 /// Returns `true` if the compositor layer is active, `false` on unsupported setups.
 pub fn apply(raw_hwnd: *mut std::ffi::c_void, dark: bool, tier: usize) -> bool {
+    install(raw_hwnd, dark, tier, Backdrop::Frosted)
+}
+
+pub fn apply_acrylic(raw_hwnd: *mut std::ffi::c_void, tier: usize) -> bool {
+    install(raw_hwnd, false, tier, Backdrop::Acrylic)
+}
+
+pub fn apply_mica(raw_hwnd: *mut std::ffi::c_void, dark: bool, tier: usize, alt: bool) -> bool {
+    install(
+        raw_hwnd,
+        dark,
+        tier,
+        if alt {
+            Backdrop::MicaAlt
+        } else {
+            Backdrop::Mica
+        },
+    )
+}
+
+fn install(raw_hwnd: *mut std::ffi::c_void, dark: bool, tier: usize, material: Backdrop) -> bool {
     STATE.with(|cell| {
         let mut slot = cell.borrow_mut();
         let res: Result<()> = (|| {
             let st = ensure_state(&mut slot)?;
-            ensure_target(st, raw_hwnd)?;
-            let blur_brush = build_vibrancy_brush(&st.compositor, dark, BLUR_STD_DEV)?;
-            if let Some(blur_visual) = &st.blur_visual {
-                blur_visual.SetIsVisible(true)?;
-                blur_visual.SetBrush(&blur_brush)?;
-            }
-            let tint_brush = st
-                .compositor
-                .CreateColorBrushWithColor(tint_color(dark, tier))?;
-            if let Some(tint_visual) = &st.tint_visual {
-                tint_visual.SetBrush(&tint_brush)?;
-            }
-            Ok(())
+            ensure_target(st, raw_hwnd, material)?;
+            st.set_appearance(dark, tier)
         })();
         match res {
             Ok(()) => true,
             Err(e) => {
-                log::warn!("frosted compositor vibrancy unavailable: {e}");
+                if let Some(st) = slot.as_mut() {
+                    st.detach();
+                }
+                log::warn!("window material underlay unavailable: {e}");
                 false
             }
         }
     })
 }
 
-/// Removes the compositor vibrancy layer when switching to Mica, Acrylic, or Opaque.
+/// Release the current window underlay when changing materials or closing.
 pub fn clear() {
     STATE.with(|cell| {
         if let Some(st) = cell.borrow_mut().as_mut() {
-            if let Some(target) = st.target.take() {
-                let _ = target.SetRoot(None);
-            }
-            st._root = None;
-            st.blur_visual = None;
-            st.tint_visual = None;
-            st.target_hwnd = 0;
+            st.detach();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn balanced_is_the_default_and_ultra_exposes_more_backdrop() {
+        let settings = crate::preferences::DesktopSettings::default();
+        assert_eq!(
+            crate::ui::layout::transparency_tier_for(settings.transparency),
+            2
+        );
+        for dark in [false, true] {
+            for alt in [true, false] {
+                let levels = [0, 1, 2, 3, 4].map(|tier| mica_tint(dark, tier, alt).A);
+                assert_eq!(levels[0], 255);
+                assert!(levels.windows(2).all(|p| p[0] > p[1]));
+            }
+            for i in 0..STOPS.len() {
+                let tint = [0, 1, 2, 3, 4].map(|tier| tint_color(dark, tier, i).A);
+                assert_eq!(tint[0], 255);
+                assert!(tint.windows(2).all(|pair| pair[0] > pair[1]));
+                assert!(tint[2] - tint[4] >= 48);
+            }
+            for tier in 1..=4 {
+                assert!(tint_color(dark, tier, 0).A < tint_color(dark, tier, 2).A);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Windows composition session"]
+    fn retint_keeps_the_same_effect() {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_OVERLAPPEDWINDOW,
+        };
+        let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
+        // SAFETY: a private hidden system-class window, created and released on this thread.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                1024,
+                720,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let test = (|| -> Result<()> {
+            use windows_sys::Win32::Graphics::Dwm::{
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmGetWindowAttribute,
+            };
+            crate::platform::apply_native_frame(hwnd);
+            let mut corner = 0i32;
+            // SAFETY: this test owns the HWND and the output holds one DWM enum.
+            let hr = unsafe {
+                DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                    (&mut corner as *mut i32).cast(),
+                    4,
+                )
+            };
+            if hr == 0 {
+                assert_eq!(corner, DWMWCP_ROUND);
+            }
+            STATE.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                let st = ensure_state(&mut slot)?;
+                ensure_target(st, hwnd, Backdrop::Frosted)?;
+                st.set_appearance(false, 2)
+            })?;
+            let builds = || STATE.with(|c| c.borrow().as_ref().unwrap().builds);
+            let start = std::time::Instant::now();
+            for i in 0..1000 {
+                assert!(retint(false, 1 + i % 4));
+            }
+            eprintln!(
+                "1000 tint submissions: {:?}, effect builds: {}",
+                start.elapsed(),
+                builds()
+            );
+            assert_eq!(builds(), 1);
+            assert!(apply(hwnd, true, 2));
+            assert!(apply(hwnd, true, 2));
+            assert_eq!(builds(), 2);
+            clear();
+            assert!(apply_acrylic(hwnd, 2));
+            for i in 0..1000 {
+                let tier = 1 + i % 4;
+                assert!(retint(false, tier));
+                STATE.with(|cell| {
+                    let st = cell.borrow();
+                    let Some(Underlay::Flat(Backdrop::Acrylic, brush)) =
+                        &st.as_ref().unwrap().layer
+                    else {
+                        panic!("unexpected effect")
+                    };
+                    assert_eq!(brush.Color().unwrap().A, acrylic_tint(tier).A);
+                });
+            }
+            assert_eq!(builds(), 2);
+            assert!(!retint(true, 2));
+            for alt in [false, true] {
+                for dark in [true, false] {
+                    assert!(apply_mica(hwnd, dark, 2, alt));
+                    for i in 0..1000 {
+                        assert!(retint(dark, 1 + i % 4));
+                    }
+                    assert!(!retint(!dark, 2));
+                    STATE.with(|cell| {
+                        let st = cell.borrow();
+                        let Some(Underlay::Flat(kind, brush)) = &st.as_ref().unwrap().layer else {
+                            panic!("expected flat tint")
+                        };
+                        assert_eq!(
+                            *kind,
+                            if alt {
+                                Backdrop::MicaAlt
+                            } else {
+                                Backdrop::Mica
+                            }
+                        );
+                        assert_eq!(brush.Color().unwrap().A, mica_tint(dark, 4, alt).A);
+                    });
+                }
+                assert_eq!(builds(), 2);
+            }
+            assert!(apply(hwnd, false, 2));
+            assert_eq!(builds(), 3);
+            clear();
+            assert!(!retint(true, 3));
+            Ok(())
+        })();
+        clear();
+        // SAFETY: still on the creating thread, with the target detached.
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+        test.unwrap();
+    }
 }

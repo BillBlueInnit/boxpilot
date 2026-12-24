@@ -72,6 +72,7 @@ impl Engine {
     }
 
     pub fn protect_app(&self, path: &Path) -> Result<()> {
+        anyhow::ensure!(!self.is_isolated(), "Unavailable in isolated mode");
         self.app_guards.add(path, &self.core_path())
     }
 

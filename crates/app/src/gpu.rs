@@ -9,7 +9,7 @@
 
 use std::sync::OnceLock;
 
-use boxpilot_core::model::GpuPreference;
+use crate::preferences::GpuPreference;
 
 static STARTUP: OnceLock<GpuPreference> = OnceLock::new();
 

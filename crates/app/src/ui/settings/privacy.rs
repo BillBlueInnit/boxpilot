@@ -177,9 +177,7 @@ impl SettingsPage {
         } else {
             t!("privacy.strict")
         };
-        card(cx)
-            .gap_1()
-            .child(section_title(t!("privacy.title"), cx))
+        super::settings_card(t!("privacy.title"), cx)
             .child(div().text_sm().child(dns_mode))
             .child(setting_row(
                 t!("privacy.check"),
@@ -263,36 +261,37 @@ impl SettingsPage {
                     }),
                 cx,
             ))
-            .child(divider(cx))
-            .child(setting_row(
-                t!("privacy.guard"),
-                Some(t!("privacy.guard_desc")),
-                add_app_menu(),
-                cx,
-            ))
-            .children(
-                engine
-                    .protected_apps()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, path)| {
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        setting_row(
-                            &name,
-                            Some(&path.display().to_string()),
-                            btn(("privacy-release", i))
-                                .small()
-                                .label(t!("privacy.release"))
-                                .on_click({
-                                    let selected = path.clone();
-                                    move |_, window, cx| {
-                                        change_guard(selected.clone(), false, window, cx)
-                                    }
-                                }),
-                            cx,
-                        )
-                    }),
-            )
+            .when(!engine.is_isolated(), |d| {
+                d.child(setting_row(
+                    t!("privacy.guard"),
+                    Some(t!("privacy.guard_desc")),
+                    add_app_menu(),
+                    cx,
+                ))
+                .children(
+                    engine
+                        .protected_apps()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, path)| {
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            setting_row(
+                                &name,
+                                Some(&path.display().to_string()),
+                                btn(("privacy-release", i))
+                                    .small()
+                                    .label(t!("privacy.release"))
+                                    .on_click({
+                                        let selected = path.clone();
+                                        move |_, window, cx| {
+                                            change_guard(selected.clone(), false, window, cx)
+                                        }
+                                    }),
+                                cx,
+                            )
+                        }),
+                )
+            })
             .child(div().text_xs().text_color(muted).child(t!("privacy.logs")))
     }
 }

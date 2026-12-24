@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use boxpilot_core::model::{Language, SavedWindow, Settings, UiFont};
+use crate::preferences::{DesktopSettings as Settings, Language, SavedWindow, UiFont};
 use gpui_kit::component::Theme;
 use gpui_kit::{
     App, Bounds, FontFallbacks, Pixels, SharedString, Size, Window, WindowBounds, point, px, size,
@@ -66,6 +66,21 @@ pub fn is_glass() -> bool {
 
 pub fn is_frosted() -> bool {
     FROSTED.load(Ordering::Relaxed)
+}
+
+/// The material actually in use. A failed Windows effect falls back to Acrylic.
+pub fn frosted_style() -> bool {
+    is_frosted() || (cfg!(target_os = "macos") && is_glass())
+}
+
+fn shape_radii(frost: bool, windows: bool) -> (f32, f32) {
+    if frost {
+        (7., 13.)
+    } else if windows {
+        (5., 9.)
+    } else {
+        (6., 10.)
+    }
 }
 
 pub fn set_surface_alpha(translucent: bool, glass: bool, frosted: bool, transparency: u32) -> bool {
@@ -127,13 +142,7 @@ pub fn apply_scale(settings: &Settings, cx: &mut App) -> bool {
     let theme = Theme::global_mut(cx);
     theme.font_size = px(BASE_FONT * s);
     theme.mono_font_size = px(13.0 * s);
-    // Align internal corner radii to the host platform's native window & control HIG:
-    // Windows 11 Fluent 2 (8 px cards / 4 px controls), macOS & Linux (10 px cards / 5 px controls).
-    let (r_ctrl, r_card) = if cfg!(windows) {
-        (4.0, 8.0)
-    } else {
-        (5.0, 10.0)
-    };
+    let (r_ctrl, r_card) = shape_radii(frosted_style(), cfg!(windows));
     theme.radius = px(r_ctrl * s);
     theme.radius_lg = px(r_card * s);
     let font_changed = apply_fonts(settings, cx);
@@ -262,11 +271,10 @@ fn normalize_sfnt_for_ui(data: &mut [u8], old_family: &str, new_family: &str) ->
 
     let table_checksum = |buf: &[u8]| -> u32 {
         let mut sum = 0u32;
-        let mut chunks = buf.chunks_exact(4);
-        for c in &mut chunks {
-            sum = sum.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]]));
+        let (chunks, rem) = buf.as_chunks::<4>();
+        for &bytes in chunks {
+            sum = sum.wrapping_add(u32::from_be_bytes(bytes));
         }
-        let rem = chunks.remainder();
         if !rem.is_empty() {
             let mut tail = [0u8; 4];
             tail[..rem.len()].copy_from_slice(rem);
@@ -542,7 +550,7 @@ pub fn metrics(window: &Window) -> Metrics {
     let width = window.viewport_size().width.as_f32() / scale();
     let compact_nav = width < 1000.0;
     let narrow = width < 820.0;
-    let sidebar = if compact_nav { 64.0 } else { 216.0 };
+    let sidebar = if compact_nav { 64.0 } else { 220.0 };
     let pad = if narrow { 16.0 } else { 24.0 };
     let available = width - sidebar - pad * 2.0;
     let content = available.clamp(240.0, MAX_CONTENT);
@@ -629,6 +637,18 @@ pub fn saved_window(window: &Window) -> SavedWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_and_cards_scale_together() {
+        for factor in [1., 1.25, 1.5, 1.75, 2.] {
+            for (frost, windows) in [(true, true), (false, true), (false, false)] {
+                let (control, card) = shape_radii(frost, windows);
+                assert!(control * factor < 0.5 * 24. * factor);
+                assert!(card * factor > control * factor);
+            }
+        }
+        assert_eq!(transparency_tier_for(Settings::default().transparency), 2);
+    }
 
     #[test]
     fn grid_fills_rows() {

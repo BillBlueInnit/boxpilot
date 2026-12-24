@@ -39,7 +39,7 @@
 也可以自行编译：
 
 ```
-cargo run --release -p boxpilot
+cargo run --locked --release -p boxpilot
 ```
 
 然后：
@@ -68,23 +68,19 @@ cargo run --release -p boxpilot
   socks5、http(s)、wireguard、ssh，也支持 Clash / sing-box 节点列表），它们集中在**本地节点**分组中；
   任何节点（订阅节点或本地节点）都可以复制为分享链接。
 - **自动组**：响应最快、稳定优先（只在失败或差距很大时切换）、按列表顺序（沿列表故障转移并自动回切）、
-  带宽优先（定期对最快的几个节点测速），每种方式都可以限定在一个地区。
+  带宽优先（定期对最快的几个节点测速），每种方式都可设置偏好地区。
 - **测速**：对单个节点或当前显示的全部节点测试下载速度和真实延迟（经节点发起一次全新的 HTTPS 请求），
   通过独立的本地探针进行，不会改变你的节点选择。
-- **规则**：页面从上到下严格按真实匹配优先级组织（**自定义规则 → 分流规则集 → 默认兜底**），内置一键分流预设方案（**日常推荐**、**极简绕过大陆**、**流媒体与游戏**、**直连优先**）、**规则匹配测试器**以及**常用服务库**（AI、YouTube、Netflix、Disney+、Telegram、GitHub、Steam、哔哩哔哩等）。支持创建**自定义规则分组**、拖放调整归属并为分组开启**独立节点组**（与 `CustomRule.list` 的 `#!group` 分段双向同步，也可在连接页右键直接添加）。同时支持从链接或本地文件导入 sing-box `.srs` / `.json`、Clash 规则提供者（`payload:` YAML）与 ACL4SSR `.list` / `.ini`（如 ACL4SSR_Online_Full）规则集，每个规则集均可设为代理、直连、拒绝或独立节点组，支持外部编辑器修改并自动热重载。
-- **DNS**：DoH / DoT / DoQ / UDP、FakeIP、IPv6。规则集由应用缓存并以本地文件交给 sing-box，因此
-  GitHub 被墙或节点失效都不会导致内核无法启动。
+- **分流规则**。先选基础方案，再为域名、IP 网段、服务或进程添加例外。自定义规则和手动导入的规则集优先于预设。[路由测试](docs/usage.zh-CN.md#routing)可在连接前检查匹配结果。
+- **节点池**。可以为某个网站固定或独占一个节点，也可以按地区、来源、协议和名称筛选节点。多条规则可共用一个池，分别设置选点策略。
+- **DNS**。支持 DoH、DoT、DoQ、UDP、FakeIP 和 IPv6。BoxPilot 会缓存规则集供内核读取。
 - **应用**：English、简体中文、繁體中文和 Русский（跟随系统语言，可实时切换）；以管理员身份运行
   （开机启动通过最高权限计划任务，不弹 UAC）；托盘图标可切换模式、系统代理和 TUN；关闭到托盘、单实例、
   开机启动（可最小化）、实时流量图、可调列宽的连接列表、日志查看、浅色 / 深色主题、主题色、可选界面字体
   （**跟随系统** 或本机已安装的**思源黑体**），以及一体化无分割线半透明窗口
-  （Windows 11 支持 **Mica**、**Mica Alt**、**Acrylic** 与自研 GPU **雾透**材质及 5 档语义透明度：实底 / 微透 / 适中 / 通透 / 极透；macOS 和 KDE Plasma 使用系统模糊）。
-- **代理页**：每个节点都显示国家 / 地区代码：先从节点名称（旗帜、地名、代码）识别，其次对服务器做
-  GeoIP 查询，若为任播 / CDN 或内网地址，则经该节点检测出口 IP。轻量模式会在应用驻留托盘时卸载界面。
-- **应用更新**：每天检查一次 GitHub Releases；可自动安装、仅提醒或从不通知（设置 → 更新）。更新会
-  原地替换可执行文件，重启后生效。
-- **动效**：所有过渡都是阻尼弹簧（GPUI 的解析解算器），运动会像实物一样缓动并稳定下来，被打断时保留
-  速度，并遵循“减少动态效果”设置。
+  （Windows 11 支持 **Mica**、**Mica Alt**、**Acrylic** 与**雾透**材质及 5 档透明度：实底 / 微透 / 适中 / 通透 / 极透；macOS 和 KDE Plasma 使用系统模糊）。
+- **节点地区**。优先显示已检测的出口地区，其次参考节点名称和服务器 GeoIP。地区偏好允许回退，节点池的地区筛选则只保留符合条件的节点。
+- **更新与显示**。在设置中选择应用更新方式、主题、透明度或减弱动画效果。使用 Linux 软件包安装时，请通过包管理器更新。
 
 ## 平台
 
@@ -118,8 +114,9 @@ Linux 上的托盘图标需要支持 AppIndicator 的托盘（GNOME 需安装 Ap
 `.github/workflows/release.yml` 在推送版本标签时发布 Release。标签必须与 `Cargo.toml` 中的工作区版本一致：
 
 ```
-git tag v1.0.0
-git push origin v1.0.0
+version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="boxpilot") | .version')
+git tag -a "v$version" -m "BoxPilot v$version"
+git push origin "v$version"
 ```
 
 它会为 Windows x64、macOS arm64 和 Linux x64 附上 `BoxPilot-<版本>-<平台>.zip|tar.gz`（应用内
@@ -129,9 +126,9 @@ git push origin v1.0.0
 
 | 路径 | 作用 |
 | --- | --- |
-| `crates/core` | 不含界面。转换器（`convert/`）、配置生成（`config.rs`）、负责进程生命周期、调度与更新的引擎（`engine.rs`）、Clash API 客户端、内核下载器以及系统集成（`sys.rs`）。 |
-| `crates/core`（`rules.rs`） | 规则集转换（Clash / ACL4SSR → sing-box）与 ACL4SSR `.ini` 解析。 |
-| `crates/app` | GPUI 前端：页面在 `src/ui/`，弹簧动效在 `ui/anim.rs`，翻译在 `i18n.rs`，以及托盘、单实例和窗口处理。 |
+| `crates/core` | 订阅转换、配置生成、引擎服务（`src/engine/`）、Clash API、sing-box 安装与系统集成。 |
+| [routing.rs](crates/core/src/routing.rs) · [rules.rs](crates/core/src/rules.rs) | 匹配条件、节点池筛选、节点独占、规则集转换与导入。 |
+| `crates/app` | GPUI 页面、托盘和窗口管理、翻译、桌面偏好（`desktop.json`）与 BoxPilot 应用更新。 |
 
 `cargo test -p boxpilot-core` 运行转换器与配置测试。用真实内核校验生成的配置：
 

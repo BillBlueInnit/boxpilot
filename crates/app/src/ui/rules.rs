@@ -1,7 +1,9 @@
-//! Rules page: one-click profiles, top-to-bottom priority pipeline
-//! (① Custom rules → ② Routing rule-sets → ③ Default fallback),
-//! curated service library, inline rule match tester and collapsible advanced sources.
+//! A single routing page. The base policy and default exit are shown first.
+//! Expand only the rule sections being edited. Core owns matching priority.
 
+mod overview;
+use overview::Module;
+mod priority;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -84,15 +86,14 @@ impl Render for DragRulePreview {
 }
 
 pub struct RulesPage {
+    profiles_open: bool,
+    custom_open: bool,
+    providers_open: bool,
+    priority: priority::Editor,
     state: Entity<AppState>,
     scroll: gpui_kit::ListState,
-    // Custom rules: visual quick-add + groups + text editor
+    // Existing group membership and bulk text editing.
     custom_mode: CustomViewMode,
-    quick_kind: CustomRuleKind,
-    quick_value: Entity<InputState>,
-    quick_target: String,
-    quick_group: Option<String>,
-    quick_error: Option<String>,
     collapsed_groups: HashSet<String>,
     custom_text: Entity<TextareaState>,
     /// The custom rules last synced into the text editor.
@@ -112,15 +113,10 @@ impl RulesPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         let s = state.read(cx).engine.settings();
-        let quick_value = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(quick_placeholder(CustomRuleKind::DomainSuffix))
-        });
         let custom_text = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(7)
-                .placeholder(
-                    "DOMAIN-SUFFIX,openai.com,proxy\nGEOSITE,netflix,proxy\nIP-CIDR,192.168.0.0/16,direct\nPROCESS-NAME,steam.exe,direct",
-                )
+                .placeholder("DOMAIN-SUFFIX,example.org,proxy\nIP-CIDR,192.168.0.0/16,direct")
                 .default_value(s.custom_rules.clone())
         });
         let geosite = cx.new(|cx| InputState::new(window, cx).default_value(s.geosite_url.clone()));
@@ -151,6 +147,21 @@ impl RulesPage {
         };
 
         let _subs = vec![
+            cx.subscribe_in(
+                &state,
+                window,
+                |page: &mut Self, _, target: &crate::state::RuleTarget, window, cx| {
+                    match target {
+                        crate::state::RuleTarget::Priority(id) => {
+                            page.edit_existing_priority(id, window, cx)
+                        }
+                        crate::state::RuleTarget::Groups => page.custom_open = true,
+                        crate::state::RuleTarget::Services => page.providers_open = true,
+                    }
+                    page.scroll.remeasure_items(0..4);
+                    cx.notify();
+                },
+            ),
             cx.subscribe(
                 &state,
                 |page: &mut Self, _, changed: &crate::state::Page, cx| {
@@ -158,19 +169,9 @@ impl RulesPage {
                         return;
                     }
                     page.editable_providers = None;
+                    page.priority.invalidate();
+                    page.scroll.remeasure_items(0..4);
                     cx.notify();
-                },
-            ),
-            cx.subscribe_in(
-                &quick_value,
-                window,
-                |this, _, e: &InputEvent, window, cx| match e {
-                    InputEvent::PressEnter { .. } => this.submit_quick_rule(window, cx),
-                    InputEvent::Change if this.quick_error.is_some() => {
-                        this.quick_error = None;
-                        cx.notify();
-                    }
-                    _ => {}
                 },
             ),
             cx.subscribe_in(
@@ -186,15 +187,14 @@ impl RulesPage {
         ];
 
         Self {
+            profiles_open: false,
+            custom_open: false,
+            providers_open: false,
+            priority: priority::Editor::new(window, cx),
             state,
-            scroll: gpui_kit::ListState::new(6, gpui_kit::ListAlignment::Top, dp(28.))
+            scroll: gpui_kit::ListState::new(4, gpui_kit::ListAlignment::Top, dp(28.))
                 .with_uniform_item_height(dp(180.)),
             custom_mode: CustomViewMode::Visual,
-            quick_kind: CustomRuleKind::DomainSuffix,
-            quick_value,
-            quick_target: "proxy".to_string(),
-            quick_group: None,
-            quick_error: None,
             collapsed_groups: HashSet::new(),
             custom_text,
             custom_seen: s.custom_rules.clone(),
@@ -208,76 +208,23 @@ impl RulesPage {
         }
     }
 
-    fn submit_quick_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.quick_value.read(cx).value().to_string();
-        if raw.trim().is_empty() {
-            return;
-        }
-        let engine = self.state.read(cx).engine.clone();
-        match engine.add_structured_custom_rule_in_group(
-            self.quick_kind,
-            &raw,
-            &self.quick_target,
-            self.quick_group.as_deref(),
-        ) {
-            Ok(true) => {
-                self.quick_error = None;
-                self.quick_value
-                    .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                super::toast::success(t!("rules.custom_added"), window, cx);
-                cx.notify();
-            }
-            Ok(false) => {
-                self.quick_error = None;
-                super::toast::info(t!("rules.custom_exists"), window, cx);
-            }
-            Err(e) => {
-                self.quick_error = Some(format!("{e:#}"));
-                cx.notify();
-            }
-        }
-    }
-
-    fn pick_quick_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        let kind = self.quick_kind;
-        cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let text = path.display().to_string();
-            let value = if kind == CustomRuleKind::ProcessName {
-                boxpilot_core::rules::normalize_custom_value(CustomRuleKind::ProcessName, &text)
-            } else {
-                text
-            };
-            let _ = this.update_in(cx, |page, window, cx| {
-                page.quick_error = None;
-                page.quick_value
-                    .update(cx, |i, cx| i.set_value(value, window, cx));
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Available routing targets for custom rules: Proxy, Direct, Reject + groups.
+    /// Keep the four profile choices inline so an edit never replaces the page.
     fn render_profiles(&self, providers: &[RuleProvider], window: &Window, cx: &App) -> Div {
         let engine = self.state.read(cx).engine.clone();
         let active = engine.active_rule_profile();
-        let has_presets = providers.iter().any(|p| p.preset.is_some());
+        let has_presets = providers
+            .iter()
+            .any(|p| p.preset.is_some() && !p.user_added);
         let t = cx.theme();
-        let cols =
-            super::layout::grid_columns(super::layout::metrics(window).content - 32.0, 210.0, 10.0)
-                .min(4);
+        let cols = match super::layout::grid_columns(
+            super::layout::metrics(window).content - 32.0,
+            192.0,
+            10.0,
+        ) {
+            1 => 1,
+            2 | 3 => 2,
+            _ => 4,
+        };
 
         let cards = RuleProfile::ALL
             .into_iter()
@@ -291,7 +238,7 @@ impl RulesPage {
                 // Avoid stacking a second translucent fill inside the outer `card(cx)`
                 // (GPUI's DirectX blend turns nested translucent layers flat opaque grey).
                 let bg = if is_active {
-                    t.primary.opacity(0.08)
+                    selected_surface(cx, 0.08)
                 } else if super::layout::translucent() {
                     gpui_kit::transparent_black()
                 } else {
@@ -300,6 +247,7 @@ impl RulesPage {
                 let primary_hover = t.primary.opacity(0.5);
                 v_flex()
                     .id(("profile-card", i))
+                    .min_w_0()
                     .h_full()
                     .p_3()
                     .gap_1()
@@ -317,8 +265,7 @@ impl RulesPage {
                         if has_presets {
                             confirm_apply_profile(profile, e, window, cx);
                         } else {
-                            e.apply_rule_profile(profile);
-                            super::toast::success(t!("rules.profile_applied", title), window, cx);
+                            apply_profile(&e, profile, window, cx);
                         }
                     })
                     .child(
@@ -331,40 +278,36 @@ impl RulesPage {
                                     .min_w_0()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .line_height(gpui_kit::relative(1.4))
                                     .truncate()
                                     .child(title),
                             )
                             .when(is_active, |d| {
-                                d.child(pill(
-                                    t!("rules.profile_active"),
-                                    t.primary,
-                                    t.primary.opacity(0.14),
-                                ))
+                                d.child(
+                                    gpui_kit::component::Icon::new(IconName::Check)
+                                        .text_color(t.primary)
+                                        .small(),
+                                )
                             }),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(t.muted_foreground)
-                            .line_clamp(2)
+                            .line_height(gpui_kit::relative(1.45))
                             .child(desc),
                     )
             });
 
-        card(cx)
+        v_flex()
             .gap_2p5()
-            .child(
-                v_flex()
-                    .gap_0p5()
-                    .child(section_title(t!("rules.profiles_title"), cx))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.muted_foreground)
-                            .child(t!("rules.profiles_hint")),
-                    ),
-            )
             .child(div().grid().grid_cols(cols).gap_2p5().children(cards))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.muted_foreground)
+                    .child(t!("rules.profiles_hint")),
+            )
     }
 
     fn render_custom_section(
@@ -382,39 +325,12 @@ impl RulesPage {
             self.custom_text
                 .update(cx, |i, cx| i.set_value(text, window, cx));
         }
-        sync_placeholder(
-            &self.quick_value,
-            quick_placeholder(self.quick_kind),
-            window,
-            cx,
-        );
         let engine = self.state.read(cx).engine.clone();
         let rules = &self.parsed_rules;
         let custom_groups = engine.custom_rule_groups();
         let t = cx.theme();
         let this = cx.entity().downgrade();
         let targets = collect_targets(&engine, group_names);
-        if !targets
-            .iter()
-            .any(|x| x.eq_ignore_ascii_case(&self.quick_target))
-        {
-            self.quick_target = "proxy".to_string();
-        }
-        if let Some(gid) = &self.quick_group {
-            if !custom_groups.iter().any(|g| g.id == *gid) {
-                self.quick_group = None;
-            }
-        }
-        let target_idx = targets
-            .iter()
-            .position(|x| x.eq_ignore_ascii_case(&self.quick_target))
-            .unwrap_or(0);
-        let target_opts: Vec<(SharedString, usize)> = targets
-            .iter()
-            .enumerate()
-            .map(|(i, x)| (SharedString::from(target_label(x)), i))
-            .collect();
-
         let (file_engine, apply_engine) = (engine.clone(), engine.clone());
         let text_state = self.custom_text.clone();
         let this_mode = this.clone();
@@ -423,13 +339,7 @@ impl RulesPage {
             .flex_wrap()
             .items_center()
             .justify_between()
-            .child(step_header(
-                "1",
-                t!("rules.step_custom"),
-                t!("rules.step_custom_badge"),
-                rules.len(),
-                cx,
-            ))
+            .child(self.disclosure(Module::Custom, rules.len(), cx))
             .child(
                 h_flex()
                     .gap_2()
@@ -451,6 +361,7 @@ impl RulesPage {
                         move |mode, _, cx| {
                             let _ = this_mode.update(cx, |page, cx| {
                                 page.custom_mode = mode;
+                                page.scroll.remeasure_items(2..3);
                                 cx.notify();
                             });
                         },
@@ -518,127 +429,6 @@ impl RulesPage {
                 );
         }
 
-        // Visual mode: inline quick-add bar + Ungrouped drop zone + Custom Rule Groups.
-        let kind_opts: Vec<(SharedString, CustomRuleKind)> = CustomRuleKind::QUICK
-            .into_iter()
-            .map(|k| (SharedString::from(kind_label(k)), k))
-            .collect();
-        let (this_kind, this_target, this_group, this_pick, this_add) = (
-            this.clone(),
-            this.clone(),
-            this.clone(),
-            this.clone(),
-            this.clone(),
-        );
-        let targets_for_quick = targets.clone();
-        let show_pick_app = matches!(
-            self.quick_kind,
-            CustomRuleKind::ProcessName | CustomRuleKind::ProcessPath
-        );
-
-        // Optional destination group selector when custom groups exist.
-        let mut group_ids: Vec<Option<String>> = vec![None];
-        let mut group_opts: Vec<(SharedString, usize)> =
-            vec![(SharedString::from(t!("rules.ungrouped")), 0)];
-        for (i, g) in custom_groups.iter().enumerate() {
-            group_ids.push(Some(g.id.clone()));
-            group_opts.push((SharedString::from(g.name.clone()), i + 1));
-        }
-        let quick_group_idx = match &self.quick_group {
-            None => 0,
-            Some(gid) => group_ids
-                .iter()
-                .position(|id| id.as_deref() == Some(gid.as_str()))
-                .unwrap_or(0),
-        };
-        let active_quick_group = self
-            .quick_group
-            .as_deref()
-            .and_then(|gid| custom_groups.iter().find(|g| g.id == gid));
-
-        let quick_bar = h_flex()
-            .gap_2()
-            .flex_wrap()
-            .items_center()
-            .child(choice(
-                "quick-kind",
-                self.quick_kind,
-                kind_opts,
-                move |k, _, cx| {
-                    let _ = this_kind.update(cx, |page, cx| {
-                        page.quick_kind = k;
-                        page.quick_error = None;
-                        cx.notify();
-                    });
-                },
-            ))
-            .child(div().flex_1().min_w(dp(190.)).child(blur_on_outside_click(
-                &self.quick_value,
-                Input::new(&self.quick_value).small(),
-                cx,
-            )))
-            .when(show_pick_app, |d| {
-                d.child(
-                    btn("quick-pick-app")
-                        .small()
-                        .icon(extra_icon(Lucide::FolderOpen))
-                        .label(t!("rules.pick_app"))
-                        .on_click(move |_, window, cx| {
-                            let _ =
-                                this_pick.update(cx, |page, cx| page.pick_quick_app(window, cx));
-                        }),
-                )
-            })
-            .when(!custom_groups.is_empty(), |d| {
-                let group_ids = group_ids.clone();
-                d.child(choice(
-                    "quick-group",
-                    quick_group_idx,
-                    group_opts,
-                    move |i, _, cx| {
-                        if let Some(dest) = group_ids.get(i).cloned() {
-                            let _ = this_group.update(cx, |page, cx| {
-                                page.quick_group = dest;
-                                cx.notify();
-                            });
-                        }
-                    },
-                ))
-            })
-            .when(active_quick_group.is_none(), |d| {
-                d.child(choice(
-                    "quick-target",
-                    target_idx,
-                    target_opts,
-                    move |i, _, cx| {
-                        if let Some(target) = targets_for_quick.get(i).cloned() {
-                            let _ = this_target.update(cx, |page, cx| {
-                                page.quick_target = target;
-                                cx.notify();
-                            });
-                        }
-                    },
-                ))
-            })
-            .when_some(active_quick_group, |d, g| {
-                let (fg, bg) = target_colors(g.display_target(), cx);
-                d.child(pill(
-                    format!("→ {}", target_label(g.display_target())),
-                    fg,
-                    bg,
-                ))
-            })
-            .child(
-                btn("quick-add-rule")
-                    .small()
-                    .primary()
-                    .icon(IconName::Plus)
-                    .label(t!("btn.add"))
-                    .on_click(move |_, window, cx| {
-                        let _ = this_add.update(cx, |page, cx| page.submit_quick_rule(window, cx));
-                    }),
-            );
-
         // Partition rules into Ungrouped (plus any ad-hoc `#!group` not registered) and each CustomRuleGroup.
         let ungrouped: Vec<&CustomRule> = rules
             .iter()
@@ -657,30 +447,8 @@ impl RulesPage {
         card(cx)
             .gap_2p5()
             .child(header)
-            .child(quick_bar)
-            .when_some(self.quick_error.clone(), |d, err| {
-                d.child(
-                    h_flex()
-                        .gap_1p5()
-                        .items_center()
-                        .px_2p5()
-                        .py_1p5()
-                        .rounded(t.radius)
-                        .bg(t.danger.opacity(0.1))
-                        .text_xs()
-                        .text_color(t.danger)
-                        .child(IconName::CircleX)
-                        .child(err),
-                )
-            })
             .when(rules.is_empty() && !has_groups, |d| {
-                d.child(empty_state(
-                    extra_icon(Lucide::Route),
-                    t!("rules.custom_empty"),
-                    t!("rules.custom_empty_hint"),
-                    None,
-                    cx,
-                ))
+                d.child(overview::detail(t!("rules.custom_empty_hint"), cx))
             })
             .when(!has_groups && !ungrouped.is_empty(), |d| {
                 let total = ungrouped.len();
@@ -799,12 +567,10 @@ impl RulesPage {
                             .collect();
                         self.custom_group_card(
                             g,
-                            gidx,
-                            group_total,
+                            (gidx, group_total),
                             group_names,
                             &members,
                             &targets,
-                            this.clone(),
                             cx,
                         )
                     })
@@ -822,14 +588,13 @@ impl RulesPage {
     fn custom_group_card(
         &self,
         g: &CustomRuleGroup,
-        gidx: usize,
-        gtotal: usize,
+        (gidx, gtotal): (usize, usize),
         group_names: &[String],
         members: &[&CustomRule],
         targets: &[String],
-        this: WeakEntity<Self>,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> gpui_kit::AnyElement {
+        let this = cx.entity().downgrade();
         let engine = self.state.read(cx).engine.clone();
         let t = cx.theme();
         let primary = t.primary;
@@ -1011,6 +776,7 @@ impl RulesPage {
                                     .min_w_0()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .line_height(gpui_kit::relative(1.4))
                                     .truncate()
                                     .child(g.name.clone()),
                             )
@@ -1262,6 +1028,7 @@ impl RulesPage {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .when(mono, |d| d.font_family(t.mono_font_family.clone()))
+                            .line_height(gpui_kit::relative(1.4))
                             .truncate()
                             .child(r.value.clone()),
                     )
@@ -1330,13 +1097,14 @@ impl RulesPage {
         p: &RuleProvider,
         group_names: &[String],
         idx: usize,
-        total: usize,
+        moves: (bool, bool),
         this: WeakEntity<Self>,
         cx: &App,
     ) -> impl IntoElement {
         let selecting = self.sel.active;
         let selected = self.sel.ids.contains(&p.id);
         let pick_id = p.id.clone();
+        let this_pool = this.clone();
         let engine = self.state.read(cx).engine.clone();
         let t = cx.theme();
         let updating = engine.is_updating(&p.id);
@@ -1360,6 +1128,7 @@ impl RulesPage {
         }
         meta.push(match p.last_update {
             Some(ts) => t!("meta.updated", fmt_ago(ts)),
+            None if p.is_ai() => t!("route.builtin").to_owned(),
             None => t!("subs.never_updated").to_string(),
         });
 
@@ -1448,7 +1217,7 @@ impl RulesPage {
                     });
                 })
             })
-            .when(selected, |d| d.bg(t.primary.opacity(0.06)))
+            .when(selected, |d| d.bg(selected_surface(cx, 0.06)))
             .child(
                 h_flex()
                     .gap_2p5()
@@ -1471,14 +1240,14 @@ impl RulesPage {
                                     b.ghost()
                                         .xsmall()
                                         .icon(IconName::ChevronUp)
-                                        .disabled(idx == 0)
+                                        .disabled(!moves.0)
                                         .on_click(move |_, _, _| e1.move_rule_provider(&id1, -1))
                                 }))
                                 .child(hinted_button(("down", idx), t!("tip.move_down"), |b| {
                                     b.ghost()
                                         .xsmall()
                                         .icon(IconName::ChevronDown)
-                                        .disabled(idx + 1 == total)
+                                        .disabled(!moves.1)
                                         .on_click(move |_, _, _| e2.move_rule_provider(&id2, 1))
                                 })),
                         )
@@ -1498,6 +1267,7 @@ impl RulesPage {
                                             .min_w_0()
                                             .text_sm()
                                             .font_weight(FontWeight::MEDIUM)
+                                            .line_height(gpui_kit::relative(1.4))
                                             .truncate()
                                             .child(display_name),
                                     )
@@ -1520,6 +1290,7 @@ impl RulesPage {
                                 div()
                                     .text_xs()
                                     .text_color(t.muted_foreground)
+                                    .line_height(gpui_kit::relative(1.4))
                                     .truncate()
                                     .child(meta.join("  ·  ")),
                             ),
@@ -1639,6 +1410,53 @@ impl RulesPage {
                         )
                     }),
             )
+            .when(!selecting && p.enabled && own_active, |d| {
+                let mut modes = vec![(SharedString::from(t!("auto.manual")), None)];
+                modes.extend(
+                    boxpilot_core::model::AutoStrategy::ALL
+                        .into_iter()
+                        .map(|a| (SharedString::from(super::proxies::auto_label(a)), Some(a))),
+                );
+                let id = p.id.clone();
+                let key = format!("rule:{}", p.id);
+                let routing = engine.settings().routing;
+                let region = p.region.clone();
+                let title = routing
+                    .pools
+                    .get(&key)
+                    .filter(|pool| !pool.region.is_empty())
+                    .map_or_else(
+                        || t!("route.manage").to_owned(),
+                        |pool| format!("{} · {}", t!("route.manage"), pool.region),
+                    );
+                let owner = engine.clone();
+                let view = this_pool.clone();
+                d.child(
+                    h_flex()
+                        .pl(dp(36.))
+                        .items_center()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(overview::detail(t!("route.pick_method"), cx))
+                        .child(choice(
+                            format!("rule-pick-{}", p.id),
+                            p.pick,
+                            modes,
+                            move |v, _, _| owner.set_rule_group_pick(&id, v, &region),
+                        ))
+                        .child(
+                            btn(("edit-provider-pool", idx))
+                                .small()
+                                .ghost()
+                                .icon(extra_icon(Lucide::Waypoints))
+                                .label(title)
+                                .on_click(move |_, w, cx| {
+                                    let _ = view
+                                        .update(cx, |page, cx| page.open_pool(key.clone(), w, cx));
+                                }),
+                        ),
+                )
+            })
             .when_some(p.last_error.clone().filter(|_| !updating), |d, err| {
                 d.child(
                     h_flex()
@@ -1651,44 +1469,6 @@ impl RulesPage {
                 )
             })
     }
-}
-
-fn step_header(
-    step: &'static str,
-    title: &str,
-    hint: &str,
-    count: usize,
-    cx: &App,
-) -> impl IntoElement {
-    let t = cx.theme();
-    h_flex()
-        .gap_2()
-        .items_center()
-        .child(
-            div()
-                .w(dp(20.))
-                .h(dp(20.))
-                .rounded_full()
-                .bg(t.primary.opacity(0.14))
-                .text_xs()
-                .line_height(gpui_kit::relative(1.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.primary)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(step),
-        )
-        .child(section_title(title, cx))
-        .when(count > 0, |d| {
-            d.child(pill(count.to_string(), t.muted_foreground, t.muted))
-        })
-        .child(
-            div()
-                .text_xs()
-                .text_color(t.muted_foreground)
-                .child(format!("·  {hint}")),
-        )
 }
 
 fn switch_row(
@@ -1716,43 +1496,6 @@ impl RulesPage {
         self.scroll.scroll_to(gpui_kit::ListOffset::default());
     }
 
-    fn header(&self, cx: &App) -> Div {
-        let actions = vec![
-            btn("open-tester")
-                .small()
-                .icon(IconName::Search)
-                .label(t!("btn.test_rules"))
-                .on_click(|_, window, cx| open_rule_tester(window, cx))
-                .into_any_element(),
-            btn("open-library")
-                .small()
-                .icon(IconName::Star)
-                .label(t!("btn.service_library"))
-                .on_click(|_, window, cx| open_service_library(window, cx))
-                .into_any_element(),
-            btn("import-acl")
-                .small()
-                .icon(extra_icon(Lucide::Download))
-                .label(t!("btn.import_acl"))
-                .on_click(|_, window, cx| open_acl_import(window, cx))
-                .into_any_element(),
-            btn("add-ruleset")
-                .small()
-                .primary()
-                .icon(IconName::Plus)
-                .label(t!("btn.add_ruleset"))
-                .on_click(|_, window, cx| open_rule_editor(None, window, cx))
-                .into_any_element(),
-        ];
-
-        page(
-            t!("nav.rules"),
-            Some(t!("rules.pipeline_subtitle").to_string()),
-            actions,
-            cx,
-        )
-    }
-
     fn provider_section(&mut self, cx: &mut Context<Self>) -> Div {
         let engine = self.state.read(cx).engine.clone();
         let providers = engine.rule_providers();
@@ -1776,7 +1519,7 @@ impl RulesPage {
         }
         let this = cx.entity().downgrade();
 
-        // Section ②: Routing rule-sets
+        // Service and rule-set providers
         let ids = Rc::new(order.clone());
         let (e_on, e_off, e_all, ids_on, ids_off) = (
             engine.clone(),
@@ -1838,7 +1581,8 @@ impl RulesPage {
                 cx,
             )
         });
-        let rulesets_card = card(cx)
+
+        card(cx)
             .gap_0()
             .child(
                 h_flex()
@@ -1847,13 +1591,7 @@ impl RulesPage {
                     .flex_wrap()
                     .gap_2()
                     .pb_2()
-                    .child(step_header(
-                        "2",
-                        t!("rules.step_sets"),
-                        t!("rules.step_sets_badge"),
-                        providers.len(),
-                        cx,
-                    ))
+                    .child(self.disclosure(Module::Services, providers.len(), cx))
                     .when_some(bulk_bar, |d, items| {
                         d.child(h_flex().gap_1().items_center().flex_wrap().children(items))
                     })
@@ -1915,77 +1653,25 @@ impl RulesPage {
                         )
                     }),
             )
-            .when(providers.is_empty(), |d| {
-                let cta = btn("empty-open-lib")
-                    .small()
-                    .primary()
-                    .icon(IconName::Star)
-                    .label(t!("btn.service_library"))
-                    .on_click(|_, window, cx| open_service_library(window, cx))
-                    .into_any_element();
-                d.child(empty_state(
-                    extra_icon(Lucide::ListFilter),
-                    t!("rules.empty_title"),
-                    t!("rules.empty_hint"),
-                    Some(cta),
-                    cx,
-                ))
-            })
+            .child(self.service_actions(cx))
             .children(providers.iter().enumerate().map(|(i, p)| {
-                v_flex()
-                    .when(i > 0, |d| d.child(divider(cx)))
-                    .child(self.provider_row(p, &group_names, i, providers.len(), this.clone(), cx))
-            }));
-
-        rulesets_card
-    }
-
-    fn fallback(&self, cx: &App) -> Div {
-        let engine = self.state.read(cx).engine.clone();
-        let s = engine.settings();
-        // Section ③: Default fallback
-        let e_final = engine.clone();
-        let fallback_card = card(cx)
-            .gap_1()
-            .child(step_header(
-                "3",
-                t!("rules.step_fallback"),
-                t!("rules.step_fallback_badge"),
-                0,
-                cx,
-            ))
-            .child(switch_row(
-                "cn",
-                t!("rules.bypass_cn"),
-                t!("rules.bypass_cn_desc"),
-                s.bypass_cn,
-                |s, v| s.bypass_cn = v,
-                cx,
-            ))
-            .child(switch_row(
-                "ads",
-                t!("rules.block_ads"),
-                t!("rules.block_ads_desc"),
-                s.block_ads,
-                |s, v| s.block_ads = v,
-                cx,
-            ))
-            .child(setting_row(
-                t!("rules.final_outbound"),
-                Some(t!("rules.final_outbound_desc")),
-                choice_right(
-                    "final-outbound",
-                    s.final_direct,
-                    vec![
-                        (SharedString::from(t!("target.proxy")), false),
-                        (SharedString::from(t!("target.direct")), true),
-                    ],
-                    move |direct, _, _| e_final.update_settings(move |s| s.final_direct = direct),
-                ),
-                cx,
-            ));
-
-        fallback_card
+                v_flex().when(i > 0, |d| d.child(divider(cx))).child(
+                    self.provider_row(
+                        p,
+                        &group_names,
+                        i,
+                        (
+                            i > 0 && providers[i - 1].priority_class() == p.priority_class(),
+                            providers
+                                .get(i + 1)
+                                .is_some_and(|n| n.priority_class() == p.priority_class()),
+                        ),
+                        this.clone(),
+                        cx,
+                    ),
+                )
+            }))
+            .child(self.advanced(cx))
     }
 
     fn advanced(&self, cx: &Context<Self>) -> Div {
@@ -1996,7 +1682,9 @@ impl RulesPage {
         // Collapsible advanced rule sources
         let this_adv = this.clone();
         let adv_open = self.advanced_open;
-        let advanced_card = card(cx)
+
+        v_flex()
+            .pt_3()
             .gap_2()
             .child(
                 h_flex()
@@ -2008,6 +1696,7 @@ impl RulesPage {
                     .on_click(move |_, _, cx| {
                         let _ = this_adv.update(cx, |page, cx| {
                             page.advanced_open = !page.advanced_open;
+                            page.scroll.remeasure_items(3..4);
                             cx.notify();
                         });
                     })
@@ -2029,38 +1718,35 @@ impl RulesPage {
                     })),
             )
             .when(adv_open, |d| {
-                d.child(divider(cx))
-                    .child(switch_row(
-                        "rsproxy",
-                        t!("rules.via_proxy"),
-                        t!("rules.via_proxy_desc"),
-                        s.ruleset_via_proxy,
-                        |s, v| s.ruleset_via_proxy = v,
+                d.child(switch_row(
+                    "rsproxy",
+                    t!("rules.via_proxy"),
+                    t!("rules.via_proxy_desc"),
+                    s.ruleset_via_proxy,
+                    |s, v| s.ruleset_via_proxy = v,
+                    cx,
+                ))
+                .child(setting_row(
+                    t!("rules.geosite_url"),
+                    Some(t!("rules.template_desc")),
+                    div().w(dp(340.)).child(blur_on_outside_click(
+                        &self.geosite,
+                        Input::new(&self.geosite).small(),
                         cx,
-                    ))
-                    .child(setting_row(
-                        t!("rules.geosite_url"),
-                        Some(t!("rules.template_desc")),
-                        div().w(dp(340.)).child(blur_on_outside_click(
-                            &self.geosite,
-                            Input::new(&self.geosite).small(),
-                            cx,
-                        )),
+                    )),
+                    cx,
+                ))
+                .child(setting_row(
+                    t!("rules.geoip_url"),
+                    Some(t!("rules.template_desc")),
+                    div().w(dp(340.)).child(blur_on_outside_click(
+                        &self.geoip,
+                        Input::new(&self.geoip).small(),
                         cx,
-                    ))
-                    .child(setting_row(
-                        t!("rules.geoip_url"),
-                        Some(t!("rules.template_desc")),
-                        div().w(dp(340.)).child(blur_on_outside_click(
-                            &self.geoip,
-                            Input::new(&self.geoip).small(),
-                            cx,
-                        )),
-                        cx,
-                    ))
-            });
-
-        advanced_card
+                    )),
+                    cx,
+                ))
+            })
     }
 }
 
@@ -2072,18 +1758,42 @@ impl Render for RulesPage {
             view.update(cx, |page, cx| {
                 let engine = page.state.read(cx).engine.clone();
                 let section = match index {
-                    0 => page.header(cx),
-                    1 => page.render_profiles(&engine.rule_providers(), window, cx),
-                    2 => page.render_custom_section(&engine.proxy_group_names(), window, cx),
-                    3 => page.provider_section(cx),
-                    4 => page.fallback(cx),
-                    5 => page.advanced(cx),
+                    0 => page.overview(window, cx),
+                    1 => page.priority_section(window, cx),
+                    2 if page.custom_open => {
+                        page.render_custom_section(&engine.proxy_group_names(), window, cx)
+                    }
+                    2 => return div().h(dp(0.)).into_any_element(),
+                    3 => {
+                        let mut services = if page.providers_open {
+                            page.provider_section(cx)
+                        } else {
+                            page.collapsed_services(cx)
+                        };
+                        if engine.is_isolated() {
+                            services = v_flex().gap_3().child(services).child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        extra_icon(Lucide::ShieldCheck)
+                                            .size(dp(14.))
+                                            .text_color(cx.theme().muted_foreground),
+                                    )
+                                    .child(overview::detail(
+                                        t!("route.isolated", engine.settings().mixed_port),
+                                        cx,
+                                    )),
+                            );
+                        }
+                        services
+                    }
                     _ => unreachable!(),
                 };
                 div()
                     .w_full()
                     .px(inset)
-                    .when(index == 0, |d| d.pt(dp(20.)))
+                    .when(index == 0, |d| d.pt(dp(16.)))
                     .pb_4()
                     .child(section)
                     .into_any_element()
@@ -2096,10 +1806,33 @@ impl Render for RulesPage {
             super::smooth_scroll::smooth_scroll("rules-smooth", &self.scroll, list),
         )
         .size_full()
+        .into_any_element()
     }
 }
 
 // ------------------------------------------------ dialogs
+
+fn apply_profile(
+    engine: &std::sync::Arc<boxpilot_core::Engine>,
+    profile: RuleProfile,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    match engine.try_apply_rule_profile(profile) {
+        Ok(()) => {
+            super::toast::success(
+                t!("rules.profile_applied", profile_title(profile)),
+                window,
+                cx,
+            );
+            true
+        }
+        Err(e) => {
+            super::toast::error(t!("notice.save_failed", format!("{e:#}")), window, cx);
+            false
+        }
+    }
+}
 
 fn confirm_apply_profile(
     profile: RuleProfile,
@@ -2125,9 +1858,9 @@ fn confirm_apply_profile(
                         .primary()
                         .label(t!("btn.apply_rules"))
                         .on_click(move |_, window, cx| {
-                            engine.apply_rule_profile(profile);
-                            window.close_dialog(cx);
-                            super::toast::success(t!("rules.profile_applied", title), window, cx);
+                            if apply_profile(&engine, profile, window, cx) {
+                                window.close_dialog(cx);
+                            }
                         }),
                 ),
             )
@@ -2200,7 +1933,27 @@ impl Render for RuleTesterView {
             )
             .when_some(result, |d, m| {
                 let (fg, bg) = target_colors(&m.target, cx);
+                let policy = engine
+                    .rule_providers()
+                    .into_iter()
+                    .find(|p| p.enabled && p.own_group && p.name == m.target)
+                    .and_then(|p| {
+                        let routing = engine.settings().routing;
+                        let pool = routing.pools.get(&format!("rule:{}", p.id));
+                        let region = pool
+                            .map(|p| p.region.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&p.region);
+                        p.pick.map(|a| {
+                            if region.is_empty() {
+                                super::proxies::auto_label(a).to_owned()
+                            } else {
+                                format!("{} · {}", region, super::proxies::auto_label(a))
+                            }
+                        })
+                    });
                 let layer_label = match &m.layer {
+                    RuleMatchLayer::Priority { .. } => t!("route.priority").to_string(),
                     RuleMatchLayer::PrivateIp => t!("rules.match_private").to_string(),
                     RuleMatchLayer::CustomRule { line_index } => {
                         t!("rules.match_custom", line_index + 1)
@@ -2234,11 +1987,13 @@ impl Render for RuleTesterView {
                             div()
                                 .font_family(t.mono_font_family.clone())
                                 .text_color(t.muted_foreground)
+                                .line_height(gpui_kit::relative(1.4))
                                 .truncate()
                                 .child(m.rule),
                         )
                         .child(div().text_color(t.muted_foreground).child("→"))
                         .child(pill(target_label(&m.target), fg, bg))
+                        .when_some(policy, |d, v| d.child(overview::detail(v, cx)))
                         .when(m.approximate, |d| {
                             d.child(pill(t!("rules.match_approx"), t.muted_foreground, t.muted))
                         }),
@@ -2355,6 +2110,7 @@ impl Render for ServiceLibraryView {
                                     div()
                                         .text_xs()
                                         .text_color(t.muted_foreground)
+                                        .line_height(gpui_kit::relative(1.4))
                                         .truncate()
                                         .child(desc),
                                 ),
@@ -2863,12 +2619,12 @@ impl RuleEditor {
         Self {
             name: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Google")
+                    .placeholder(t!("rules.name_hint"))
                     .default_value(base.name.clone())
             }),
             source: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("https://…/Google.list  ·  D:\\rules\\geosite-google.srs")
+                    .placeholder(t!("rules.source_hint"))
                     .default_value(base.source.clone())
             }),
             interval: cx.new(|cx| {

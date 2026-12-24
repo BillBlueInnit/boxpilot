@@ -11,15 +11,16 @@ pub mod fetch;
 pub mod geo;
 pub mod model;
 pub mod process;
+pub mod routing;
 pub mod rules;
 pub mod speed;
 pub mod store;
 pub mod sys;
-pub mod update;
+pub use archive::extract as extract_archive;
 
 pub use engine::{
-    CoreDownloadState, CoreStatus, Engine, Event, Msg, NoticeKind, ProxyGroup, ProxyMember,
-    ResetScope,
+    CoreDownloadState, CoreFailure, CoreStatus, Engine, Event, Msg, NoticeKind, ProxyGroup,
+    ProxyMember, ResetScope,
 };
 
 /// For locks guarding a serial operation or a self-contained collection.

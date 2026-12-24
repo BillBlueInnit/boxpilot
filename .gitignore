@@ -3,6 +3,7 @@
 
 # Portable-mode data folder (settings, subscriptions, downloaded core)
 /data/
+**/preview-data/
 **/data/core/
 
 # Logs and editor files
@@ -18,6 +19,8 @@ Thumbs.db
 /dist/
 
 # Local working notes
+/AGENTS.md
+/CLAUDE.md
 /principle.md
 /ARCHITECTURE.md
 /CONTRIBUTING.md

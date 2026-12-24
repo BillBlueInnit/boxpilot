@@ -123,9 +123,7 @@ pub fn translucency() -> Translucency {
         } else {
             Translucency::None
         }
-    } else if cfg!(target_os = "macos") {
-        Translucency::Blur
-    } else if compositor_blur().is_some() {
+    } else if cfg!(target_os = "macos") || compositor_blur().is_some() {
         Translucency::Blur
     } else {
         Translucency::None
@@ -438,43 +436,37 @@ pub fn set_frame_theme(window: &Window, dark: bool, follow_system: bool) {
     let _ = (window, dark, follow_system);
 }
 
-/// Colours the 1 px window border Windows draws. Left alone it follows the
-/// system theme, so a light window on a dark system got a dark outline; it
-/// takes Fluent's surface stroke instead. DWM only draws it in one solid
-/// Applies native Windows 11 rounded corners (`DWMWCP_ROUND`) and a harmonious
-/// 1 px frame border on every window mode (Opaque, Mica, Acrylic, Frosted).
-/// Never sets `DWMWA_BORDER_COLOR = NONE`, because on borderless (`!WS_CAPTION`)
-/// windows `NONE` drops DWM's rounded-corner mask back to sharp 90° corners.
-pub fn set_window_border(window: &Window, dark: bool) {
+/// Leave the frame colour with DWM. A fixed light COLORREF outlines an
+/// Acrylic window when the content behind it is dark. Keep the corner mask.
+pub fn set_window_border(window: &Window) {
     #[cfg(windows)]
     if let Some(h) = hwnd(window) {
-        use windows_sys::Win32::Graphics::Dwm::{
-            DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
-        };
-        // Enforce Windows 11's native 8 px rounded corners consistently across all modes.
-        let round: u32 = 2; // DWMWCP_ROUND
+        apply_native_frame(h);
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+#[cfg(windows)]
+pub(crate) fn apply_native_frame(h: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmSetWindowAttribute,
+    };
+    for (attr, value) in [
+        (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32),
+        (DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT),
+    ] {
+        // SAFETY: Both attributes take a 32-bit value and DWM copies it on return.
         unsafe {
             DwmSetWindowAttribute(
                 h,
-                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                &round as *const u32 as *const _,
-                std::mem::size_of::<u32>() as u32,
-            );
-        }
-        // Let Windows 11 DWM choose its native subtle frame border (follows
-        // light/dark mode and user accent-on-borders) while preserving 8 px
-        // rounded corners — avoids chalky hardcoded borders over dark windows.
-        const DEFAULT: u32 = 0xFFFF_FFFF;
-        unsafe {
-            DwmSetWindowAttribute(
-                h,
-                DWMWA_BORDER_COLOR as u32,
-                &DEFAULT as *const u32 as *const _,
+                attr as u32,
+                (&value as *const u32).cast(),
                 std::mem::size_of::<u32>() as u32,
             );
         }
     }
-    let _ = (window, dark);
 }
 
 /// Sets the NSWindow's appearance (`None`: follow the system).
@@ -558,6 +550,18 @@ pub fn set_system_backdrop(window: &Window, kind: u32) {
     let _ = (window, kind);
 }
 
+#[cfg(windows)]
+pub fn set_mica_tint(window: &Window, dark: bool, tier: usize, alt: bool) -> bool {
+    hwnd(window).is_some_and(|h| crate::frosted::apply_mica(h, dark, tier, alt))
+}
+
+/// Acrylic keeps DWM as its only blur source. The optional colour layer
+/// sits below the client swapchain, separate from GPUI's card fills.
+#[cfg(windows)]
+pub fn set_acrylic_tint(window: &Window, tier: usize) -> bool {
+    hwnd(window).is_some_and(|h| crate::frosted::apply_acrylic(h, tier))
+}
+
 /// Enables or disables the custom `Windows.UI.Composition` macOS-style GPU
 /// vibrancy layer directly underneath GPUI's swapchain.
 pub fn set_frosted_compositor(window: &Window, active: bool, dark: bool, tier: usize) -> bool {
@@ -581,7 +585,7 @@ pub fn set_frosted_compositor(window: &Window, active: bool, dark: bool, tier: u
             if active && hr != 0 {
                 log::warn!("DWMWA_USE_HOSTBACKDROPBRUSH failed: 0x{:08x}", hr as u32);
             }
-            if !active {
+            if !active || hr != 0 {
                 crate::frosted::clear();
                 return false;
             }
@@ -652,12 +656,12 @@ pub fn keep_backdrop_live(window: &Window, on: bool) {
 /// without stealing focus or re-entering GPUI's message loop.
 pub fn refresh_backdrop_active(window: &Window) {
     #[cfg(windows)]
-    if KEEP_BACKDROP.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Some(h) = hwnd(window) {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_NCACTIVATE};
-            unsafe {
-                PostMessageW(h, WM_NCACTIVATE, 1, 0);
-            }
+    if KEEP_BACKDROP.load(std::sync::atomic::Ordering::Relaxed)
+        && let Some(h) = hwnd(window)
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_NCACTIVATE};
+        unsafe {
+            PostMessageW(h, WM_NCACTIVATE, 1, 0);
         }
     }
     let _ = window;
@@ -666,18 +670,25 @@ pub fn refresh_backdrop_active(window: &Window) {
 /// Ensures only one instance runs. Returns `None` when another instance was
 /// found (and asked to show itself); otherwise a receiver that fires whenever a
 /// later instance asks this one to come to the front.
-pub fn single_instance() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
+pub fn single_instance(smoke_test: bool) -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    if smoke_test {
+        return Some(rx);
+    }
+    // Development copies must not signal a regular installation.
+    let suffix = if cfg!(feature = "routing-preview") {
+        format!(".Preview.{}", env!("CARGO_PKG_VERSION"))
+    } else {
+        std::env::var("BOXPILOT_INSTANCE")
+            .map(|s| format!(".{s}"))
+            .unwrap_or_default()
+    };
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
         use windows_sys::Win32::System::Threading::{
             CreateEventW, INFINITE, SetEvent, WaitForSingleObject,
         };
-        // BOXPILOT_INSTANCE gives a development copy its own lock.
-        let suffix = std::env::var("BOXPILOT_INSTANCE")
-            .map(|s| format!(".{s}"))
-            .unwrap_or_default();
         let name: Vec<u16> = format!("Local\\BoxPilot.SingleInstance.Show{suffix}")
             .encode_utf16()
             .chain(Some(0))
@@ -718,10 +729,6 @@ pub fn single_instance() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
         let dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        // BOXPILOT_INSTANCE gives a development copy its own lock.
-        let suffix = std::env::var("BOXPILOT_INSTANCE")
-            .map(|s| format!(".{s}"))
-            .unwrap_or_default();
         let path = dir.join(format!("boxpilot-{}{suffix}.sock", unsafe {
             libc::getuid()
         }));

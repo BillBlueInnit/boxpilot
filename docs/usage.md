@@ -2,7 +2,7 @@
 
 **English** · [简体中文](usage.zh-CN.md) · [Русский](usage.ru.md) · [Back to README](../README.md)
 
-This guide walks you from installing BoxPilot to routing apps through your nodes the way you want.
+This guide covers installation, local nodes and subscriptions, and routing. Already connected? Jump to [Rules and node pools](#routing) or [Troubleshooting](#help).
 
 ## 1. Install
 
@@ -125,60 +125,69 @@ The **Proxies** page has a tab for every group.
   - **Stay steady** — keeps a working node and only moves on failure or a big gap.
   - **List order** — the first working node in list order; returns when it recovers.
   - **Most bandwidth** — speed-tests the quickest few now and then and keeps the fastest.
-  
-  and optionally one **region**. Changing either applies at once without restarting the core.
+
+  A region preference can fall back to other candidates. Use a node pool to restrict the region.
 - **Test latency**, **Real latency** and **Speed test** measure every node shown; the small values on
   each card test that node alone. Nodes are also tested automatically on a timer (**Settings →
   Advanced → Test nodes automatically**).
 
-## 6. Rules
+<a id="routing"></a>
 
-The **Rules** page decides where traffic goes in Rule mode, laid out from top to bottom in exact
-matching order (**① Custom rules → ② Routing rule-sets → ③ Default fallback**):
+## 6. Rules and node pools
 
-- **One-click setups**: pick a preset profile (**Recommended Daily**, **Minimal Bypass CN**,
-  **Streaming & Gaming**, or **Direct First**) to configure curated rule-sets and fallback switches
-  in one click. Your custom rules and manually added rule-sets are always preserved.
-- **Test match**: enter any domain, URL, IP or app name to immediately see which layer, rule and
-  target it matches.
-- **① Custom rules & custom groups**: visual rule editor with one-line quick add (choose site, exact
-  domain, keyword, app/process with a file picker, IP/CIDR, port, GeoSite/GeoIP; pasting a URL
-  extracts the domain automatically). Click **New group** to create your own named groups (such as
-  "My AI", "Work", or "Gaming") and **drag-and-drop** any rule into or between groups (or back to
-  **Ungrouped**). Each group decides the target for all rules inside it, and with **Own node group**
-  it appears as its own tab on the **Proxies** page with region and strategy selection. Switch to
-  **Text** mode or press **Edit file** anytime — it stays 100% synced with `CustomRule.list`
-  (`#!group <Name>` sections).
-- **② Routing rule-sets**: press **Service library** to add popular services (AI, YouTube, Netflix,
-  Disney+, Telegram, GitHub, Steam, Bilibili…) in one click without URLs, or use **Add rule-set** /
-  **Import ACL4SSR** for external lists. Change any rule-set's target inline — including **Own node
-  group (Proxies)**, which gives it a dedicated tab on the **Proxies** page with a direct jump link.
-- **③ Default fallback**: toggle **Bypass mainland China**, **Block ads**, and choose where
-  unmatched traffic goes (**Proxy** or **Direct**). Geosite/GeoIP URL templates live inside the
-  collapsible **Advanced rule sources** section.
-- **From a connection**: on the **Connections** page, right-click a row and choose **Always go
-  direct**, **Always use the proxy**, **Always block**, or **Route to group** for that host, its
-  whole site or the app. The rule appears immediately in your custom rules.
-- **Connections columns**: drag the edge between two titles to resize a column, or double-click it
-  to fit the longest value. Widths are remembered. When the columns outgrow the page, use the bar
-  below them, a sideways wheel or Shift + wheel.
+Select **Rule** mode on the **Dashboard**. Open **Rules** and choose a **Base profile**. The **Default route** at the top handles traffic that matched nothing else. A profile is enough to get started.
 
-## 7. Settings worth knowing
+### Send a website to one node
 
-- **General**: language, theme, **Theme colour**, launch at login, close to tray and
-  **Lightweight mode** (closing the window frees the UI; the proxy keeps running in the tray).
-- **Disable manual proxy at login** (Windows, off by default): enable **Launch at login** to
-  show this option. Only on automatic launch, after crash recovery, BoxPilot switches off the
-  current user's manual proxy, including a third-party proxy. It keeps the address, bypass
-  list, PAC and auto-detection settings. Connecting can enable the BoxPilot proxy again.
-- **Graphics**: **Interface size** (follows OS text scale or custom percentage), **Interface font**
-  (**System** or **Source Han Sans** if installed — previewed live in the
-  picker with aligned vertical metrics), **GPU**, **Translucent window** with **Material** (Windows 11:
-  **Mica**, **Mica Alt** default, **Acrylic**, or custom GPU **Frosted** vibrancy; macOS and KDE Plasma
-  use the system blur), and 5 **Transparency** tiers (**Solid / Subtle / Balanced / Clear / Ultra**).
-- **Proxy / TUN / DNS**: ports, LAN access, UDP and QUIC handling, TUN stack, DNS servers, FakeIP.
-- **Updates**: how BoxPilot handles new versions, and **Check for updates** (matching the core section).
-- **Advanced → Reset BoxPilot**: clear settings, subscriptions, rule-sets or caches.
+1. Under **My rules**, choose **Domain & subdomains** and enter `example.org`. Choose **Exact domain** for one host. Pasting a URL keeps only its hostname and discards the path and query.
+2. Open the menu to the right of the arrow and choose a node. Enable **Reserve for this rule** to exclude the node from other rules and groups.
+3. Click **Add rule**. Use **Test route** to check `www.example.org` and `example.net`. The first should match your rule. The second should follow another rule or the default route.
+
+You can also match services, IP addresses, subnets, ports and processes. Use **Add condition** and match all conditions to restrict a specific app to a destination port. Match any condition to give several destinations the same exit. Process matching requires process information from the OS.
+
+### Share nodes across rules
+
+A **node pool** defines which nodes are eligible. The **selection strategy** decides which one to use.
+
+1. Click **Node pools** in the top right. Name the new pool.
+2. Choose **Select nodes** to check individual nodes, or **Filter nodes** by region, subscription, protocol and name. Filters apply together. Check the eligible count and click **Create pool**.
+3. Choose the saved pool in a rule’s exit menu. Select quickest response, steady operation, list order or bandwidth. Rules sharing a pool can use different strategies.
+
+For a single rule, choose **Custom pool** in the exit menu and leave the name blank. Editing a shared pool changes its membership for every linked rule. Reassign those rules before deleting the pool.
+
+**Region preference and pool filters differ.** A region preference on **Proxies** can fall back to other candidates. A pool region admits only nodes identified in that region. Names and server GeoIP are estimates. A missing fixed node or an empty restricted pool blocks matching traffic. A listed node that stops responding can also cause connection failures.
+
+### Set a service policy and add exceptions
+
+Enable a service in **Service library**. Under **Services & rule sets**, give the service its own node group. Use the pool control in its row to limit membership and choose a strategy. The AI preset includes dedicated domains locally and uses a downloaded rule set for additional coverage. Web, API and desktop traffic can use different hosts.
+
+For example, choose **Service → Gemini web** in **My rules** and give it a fixed node. AI Studio and API requests still follow their own matching rules. You can also send additional domains to an enabled service group from the exit menu.
+
+### How to check a match
+
+The core first handles DNS, transport restrictions, private addresses, proxy mode and enabled game bypasses. It then uses the first match in this order.
+
+| Order | Where to look |
+| --- | --- |
+| 1 | My rules. New entries start at the top. Use the arrows to reorder them. |
+| 2 | Groups & text. Ungrouped entries come first, then groups in list order. |
+| 3 | Imported rule sets, then services you added, then services from the base profile. Reorder within each category. |
+| 4 | Built-in ad blocking and regional routing when enabled, then the default route. |
+
+Use **Groups & text** to drag text entries between groups or edit `CustomRule.list` in bulk. Rules added from **Connections** appear here. **My rules** and pools live in `settings.json`. Desktop preferences migrate to `desktop.json` on first upgrade. Quit BoxPilot before backing up the whole data folder. Subscriptions, share links and exported configurations may contain credentials. Keep them private.
+
+**Test route** works while disconnected. Matches against binary rule sets may be estimates. For actual traffic, check the matched rule and outbound in **Connections** after connecting.
+
+## 7. Settings and data
+
+- **Appearance** controls the theme, accent and translucent window. On Windows 11, choose Mica, Mica Alt, Acrylic or Frosted. Transparency defaults to Balanced. Solid disables the backdrop.
+- **Display & motion** controls interface scaling, font, GPU and animation. Restart after changing the rendering device.
+- **General** controls language, login and tray behaviour. In Lightweight mode, closing the window frees the UI while the proxy keeps running.
+- **Disable manual proxy at login** appears on Windows when launch at login is enabled. It is off by default. It can disable a manual proxy set by another app at automatic login. Addresses, bypass lists, PAC and auto-detection settings are preserved.
+- **Proxy**, **TUN** and **DNS** cover ports, LAN access, UDP, QUIC, virtual interfaces and name resolution. Only enable LAN access on a trusted network.
+- **Updates** controls automatic installation and notifications. Back up your data before using **Advanced → Reset BoxPilot** to delete selected items.
+
+<a id="help"></a>
 
 ## 8. Troubleshooting
 

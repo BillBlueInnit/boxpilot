@@ -1,9 +1,12 @@
+mod appearance;
 use std::collections::HashSet;
 
-use boxpilot_core::CoreDownloadState;
-use boxpilot_core::model::{
-    Accent, Backdrop, GpuPreference, Language, Settings, ThemePref, TunStack, UiFont, UpdateMode,
+use crate::desktop::Desktop;
+use crate::preferences::{
+    Accent, Backdrop, DesktopSettings, GpuPreference, Language, ThemePref, UiFont, UpdateMode,
 };
+use boxpilot_core::CoreDownloadState;
+use boxpilot_core::model::{Settings, TunStack};
 use boxpilot_core::rules::{GAME_DIRECT_GROUPS, GameDirectGroup};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -30,6 +33,11 @@ pub(super) mod privacy;
 
 type Getter = fn(&Settings) -> String;
 type Setter = fn(&mut Settings, &str) -> Result<(), &'static str>;
+
+/// Consistent headings and row spacing group settings within each card.
+fn settings_card(title: &str, cx: &App) -> gpui_kit::Div {
+    card(cx).gap_1().child(section_title(title, cx))
+}
 
 struct Field {
     input: Entity<InputState>,
@@ -389,9 +397,7 @@ impl SettingsPage {
             }
             _ => None,
         };
-        card(cx)
-            .gap_1()
-            .child(section_title(t!("set.core"), cx))
+        settings_card(t!("set.core"), cx)
             .child(
                 h_flex()
                     .gap_3()
@@ -460,7 +466,6 @@ impl SettingsPage {
                 let c = cx.theme().primary;
                 d.child(progress_bar("core-progress", pct, c, cx))
             })
-            .child(divider(cx))
             .child(setting_row(
                 t!("set.prerelease"),
                 Some(t!("set.prerelease_desc")),
@@ -479,12 +484,14 @@ impl SettingsPage {
                 self.input(F::Mirror),
                 cx,
             ))
-            .child(setting_row(
-                t!("set.core_path"),
-                Some(t!("set.core_path_desc")),
-                self.input(F::CorePath),
-                cx,
-            ))
+            .when(!engine.is_isolated(), |d| {
+                d.child(setting_row(
+                    t!("set.core_path"),
+                    Some(t!("set.core_path_desc")),
+                    self.input(F::CorePath),
+                    cx,
+                ))
+            })
             .child(setting_row(
                 t!("set.core_folder"),
                 None,
@@ -510,9 +517,9 @@ fn gpu_label(g: GpuPreference) -> &'static str {
 impl SettingsPage {
     /// Interface size, hardware acceleration and window material.
     fn updates_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let engine = self.state.read(cx).engine.clone();
-        let s = engine.settings();
-        let info = engine.update_info();
+        let desktop = self.state.read(cx).desktop.clone();
+        let s = desktop.settings();
+        let info = desktop.update_info();
         let t = cx.theme();
         let (muted, danger) = (t.muted_foreground, t.danger);
         let status = if let Some(v) = &info.installed {
@@ -520,7 +527,7 @@ impl SettingsPage {
         } else if let Some(r) = &info.latest {
             if info.installing {
                 t!("upd.installing", r.version)
-            } else if boxpilot_core::update::package_managed() {
+            } else if crate::update::package_managed() {
                 format!(
                     "{} {}",
                     t!("upd.available", r.version),
@@ -559,7 +566,7 @@ impl SettingsPage {
                     .on_click(move |_, _, cx| cx.open_url(&page)),
             );
             if r.asset.is_some() {
-                let e = engine.clone();
+                let e = desktop.clone();
                 actions = actions.child(
                     btn("upd-install")
                         .small()
@@ -570,7 +577,7 @@ impl SettingsPage {
                 );
             }
         } else {
-            let e = engine.clone();
+            let e = desktop.clone();
             actions = actions.child(
                 btn("upd-check")
                     .small()
@@ -580,17 +587,15 @@ impl SettingsPage {
                     .on_click(move |_, _, _| e.check_for_update(true)),
             );
         }
-        let e_mode = engine.clone();
+        let e_mode = desktop.clone();
         let modes: Vec<(SharedString, UpdateMode)> = vec![
             (t!("upd.mode_auto").into(), UpdateMode::Auto),
             (t!("upd.mode_notify").into(), UpdateMode::Notify),
             (t!("upd.mode_off").into(), UpdateMode::Off),
         ];
-        card(cx)
-            .gap_1()
-            .child(section_title(t!("set.updates"), cx))
+        settings_card(t!("set.updates"), cx)
             .child(setting_row(
-                &format!("BoxPilot {}", boxpilot_core::update::CURRENT),
+                &format!("BoxPilot {}", crate::update::CURRENT),
                 Some(&status),
                 actions,
                 cx,
@@ -613,20 +618,15 @@ impl SettingsPage {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child(format!("github.com/{}", boxpilot_core::update::REPO)),
+                    .child(format!("github.com/{}", crate::update::REPO)),
             )
     }
 
     fn graphics_section(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let engine = self.state.read(cx).engine.clone();
-        let s = engine.settings();
+        let desktop = self.state.read(cx).desktop.clone();
+        let s = desktop.settings();
         let muted = cx.theme().muted_foreground;
-        let (e_scale, e_font, e_gpu, e_mica) = (
-            engine.clone(),
-            engine.clone(),
-            engine.clone(),
-            engine.clone(),
-        );
+        let (e_scale, e_font, e_gpu) = (desktop.clone(), desktop.clone(), desktop.clone());
         let system_pct = (super::layout::system_scale() * 100.0).round() as u32;
         let scale_options: Vec<(SharedString, u32)> = super::layout::SCALES
             .iter()
@@ -647,13 +647,7 @@ impl SettingsPage {
         };
         let current_font = s.ui_font;
         let current_lang = s.language;
-        let font_trigger = btn("ui-font")
-            .outline()
-            .small()
-            .pl_2()
-            .pr_1p5()
-            .label(font_label(current_font))
-            .dropdown_caret(true);
+        let font_trigger = picker_trigger("ui-font", font_label(current_font));
         let font_picker = dropdown_popover(
             "ui-font",
             gpui_kit::Anchor::TopRight,
@@ -705,32 +699,25 @@ impl SettingsPage {
             t!("gpu.current", format!("{} · {kind}", g.device_name))
         });
         let gpu_needs_restart = s.gpu != crate::gpu::startup_preference();
-        card(cx)
-            .gap_1()
-            .child(section_title(t!("set.graphics"), cx))
-            .child(switch_row(
+        settings_card(t!("set.graphics"), cx)
+            .child(desktop_switch(
                 "reduce-motion",
                 t!("set.reduce_motion"),
                 t!("set.reduce_motion_desc"),
                 s.reduce_motion,
-                &engine,
+                &desktop,
                 |settings, enabled| settings.reduce_motion = enabled,
                 cx,
             ))
             .child(setting_row(
                 t!("set.scale"),
-                Some(t!("set.scale_desc")),
+                None,
                 choice_right("ui-scale", s.ui_scale, scale_options, move |v, _, _| {
                     e_scale.update_settings(|s| s.ui_scale = v)
                 }),
                 cx,
             ))
-            .child(setting_row(
-                t!("set.ui_font"),
-                Some(t!("set.ui_font_desc")),
-                font_picker,
-                cx,
-            ))
+            .child(setting_row(t!("set.ui_font"), None, font_picker, cx))
             .when(source_han_missing, |d| {
                 d.child(
                     div()
@@ -777,62 +764,6 @@ impl SettingsPage {
                             .on_click(|_, _, cx| super::restart_app(cx)),
                     ),
                 )
-            })
-            .when(super::platform_mica_supported(), |d| {
-                let (e_kind, e_glass) = (e_mica.clone(), e_mica.clone());
-                let kinds: Vec<(SharedString, Backdrop)> = Backdrop::ALL
-                    .iter()
-                    .map(|b| {
-                        let label = match b {
-                            Backdrop::Mica => t!("backdrop.mica"),
-                            Backdrop::MicaAlt => t!("backdrop.mica_alt"),
-                            Backdrop::Acrylic => t!("backdrop.acrylic"),
-                            Backdrop::Frosted => t!("backdrop.frosted"),
-                        };
-                        (SharedString::from(label), *b)
-                    })
-                    .collect();
-                let levels: Vec<(SharedString, u32)> = vec![
-                    (t!("trans.solid").into(), 0),
-                    (t!("trans.subtle").into(), 20),
-                    (t!("trans.balanced").into(), 40),
-                    (t!("trans.clear").into(), 60),
-                    (t!("trans.ultra").into(), 80),
-                ];
-                let current_trans =
-                    (super::layout::transparency_tier_for(s.transparency) as u32) * 20;
-                // Only Windows has several materials; elsewhere it is the system blur.
-                let materials = crate::platform::translucency()
-                    == crate::platform::Translucency::WindowsMaterials;
-                d.child(switch_row(
-                    "mica",
-                    t!("set.mica"),
-                    t!("set.mica_desc"),
-                    s.mica,
-                    &e_mica,
-                    |s, v| s.mica = v,
-                    cx,
-                ))
-                .when(s.mica && materials, |d| {
-                    d.child(setting_row(
-                        t!("set.backdrop"),
-                        Some(t!("set.backdrop_desc")),
-                        choice_right("backdrop", s.backdrop, kinds, move |v, _, _| {
-                            e_kind.update_settings(|s| s.backdrop = v)
-                        }),
-                        cx,
-                    ))
-                })
-                .when(s.mica, |d| {
-                    d.child(setting_row(
-                        t!("set.transparency"),
-                        Some(t!("set.transparency_desc")),
-                        choice_right("transparency", current_trans, levels, move |v, _, _| {
-                            e_glass.update_settings(|s| s.transparency = v)
-                        }),
-                        cx,
-                    ))
-                })
             })
     }
 }
@@ -1145,18 +1076,18 @@ fn open_reset_dialog(window: &mut Window, cx: &mut App) {
 /// Theme colour picker: one swatch per accent, in the current mode's shade.
 fn accent_swatches(
     current: Accent,
-    engine: &std::sync::Arc<boxpilot_core::Engine>,
+    desktop: &std::sync::Arc<Desktop>,
     cx: &App,
 ) -> impl IntoElement {
     let t = cx.theme();
     let dark = t.is_dark();
-    let (ring, edge) = (t.foreground, t.border);
+    let edge = t.border;
     h_flex()
         .gap_1()
         .flex_wrap()
         .children(Accent::ALL.iter().map(|a| {
             let a = *a;
-            let e = engine.clone();
+            let e = desktop.clone();
             let label = accent_label(a);
             let fill = super::accent::color(a, dark);
             div()
@@ -1166,7 +1097,7 @@ fn accent_swatches(
                 .rounded_full()
                 .border_2()
                 .border_color(if a == current {
-                    ring
+                    fill
                 } else {
                     gpui_kit::transparent_black()
                 })
@@ -1205,6 +1136,27 @@ fn accent_label(a: Accent) -> &'static str {
     }
 }
 
+fn desktop_switch(
+    id: &'static str,
+    title: &str,
+    desc: &str,
+    checked: bool,
+    desktop: &std::sync::Arc<Desktop>,
+    set: fn(&mut DesktopSettings, bool),
+    cx: &App,
+) -> impl IntoElement {
+    let desktop = desktop.clone();
+    setting_row(
+        title,
+        Some(desc),
+        Toggle::new(id).checked(checked).on_change(move |v, _, _| {
+            let v = *v;
+            desktop.update_settings(move |s| set(s, v))
+        }),
+        cx,
+    )
+}
+
 fn switch_row(
     id: &'static str,
     title: &str,
@@ -1240,20 +1192,12 @@ impl Render for SettingsPage {
         let graphics = self.graphics_section(window, cx).into_any_element();
         let s = engine.settings();
         let e = &engine;
-        let (et, es, el, elang) = (
-            engine.clone(),
-            engine.clone(),
-            engine.clone(),
-            engine.clone(),
-        );
+        let desktop = self.state.read(cx).desktop.clone();
+        let prefs = desktop.settings();
+        let (es, el, elang) = (engine.clone(), engine.clone(), desktop.clone());
         let export_engine = engine.clone();
         let data_dir = engine.paths().root.clone();
         let muted = cx.theme().muted_foreground;
-        let theme_options: Vec<(SharedString, ThemePref)> = vec![
-            (t!("theme.system").into(), ThemePref::System),
-            (t!("theme.light").into(), ThemePref::Light),
-            (t!("theme.dark").into(), ThemePref::Dark),
-        ];
         let language_options: Vec<(SharedString, Language)> = Language::ALL
             .iter()
             .map(|l| {
@@ -1275,71 +1219,61 @@ impl Render for SettingsPage {
             .unwrap_or("info");
 
         let sections = vec![
-            card(cx)
-                .gap_1()
-                .child(section_title(t!("set.general"), cx))
+            self.appearance_section(m.content, cx).into_any_element(),
+            settings_card(t!("set.general"), cx)
                 .child(setting_row(
                     t!("set.language"),
                     None,
-                    choice_right("language", s.language, language_options, move |v, _, _| {
-                        elang.update_settings(|s| s.language = v)
-                    }),
+                    choice_right(
+                        "language",
+                        prefs.language,
+                        language_options,
+                        move |v, _, _| elang.update_settings(|s| s.language = v),
+                    ),
                     cx,
                 ))
-                .child(setting_row(
-                    t!("set.theme"),
-                    None,
-                    choice_right("theme", s.theme, theme_options, move |v, _, _| {
-                        et.update_settings(|s| s.theme = v)
-                    }),
-                    cx,
-                ))
-                .child(setting_row(
-                    t!("set.accent"),
-                    Some(t!("set.accent_desc")),
-                    accent_swatches(s.accent, e, cx),
-                    cx,
-                ))
-                .child(switch_row(
-                    "login",
-                    t!("set.launch_login"),
-                    t!("set.launch_login_desc"),
-                    s.launch_at_login,
-                    e,
-                    |s, v| s.launch_at_login = v,
-                    cx,
-                ))
-                .when(cfg!(windows) && s.launch_at_login, |d| {
+                .when(!engine.is_isolated(), |d| {
                     d.child(switch_row(
-                        "clear-proxy-at-login",
-                        t!("set.clear_proxy_login"),
-                        t!("set.clear_proxy_login_desc"),
-                        s.clear_proxy_at_login,
+                        "login",
+                        t!("set.launch_login"),
+                        t!("set.launch_login_desc"),
+                        s.launch_at_login,
                         e,
-                        |s, v| s.clear_proxy_at_login = v,
+                        |s, v| s.launch_at_login = v,
+                        cx,
+                    ))
+                    .when(cfg!(windows) && s.launch_at_login, |d| {
+                        d.child(switch_row(
+                            "clear-proxy-at-login",
+                            t!("set.clear_proxy_login"),
+                            t!("set.clear_proxy_login_desc"),
+                            s.clear_proxy_at_login,
+                            e,
+                            |s, v| s.clear_proxy_at_login = v,
+                            cx,
+                        ))
+                    })
+                    // macOS / Linux grant TUN to the core binary from the TUN switch instead.
+                    .when(cfg!(windows), |d| {
+                        d.child(setting_row(
+                            t!("set.run_admin"),
+                            Some(t!("set.run_admin_desc")),
+                            Toggle::new("run-admin")
+                                .checked(s.run_as_admin)
+                                .on_change(|v, _, cx| super::toggle_run_as_admin(*v, cx)),
+                            cx,
+                        ))
+                    })
+                    .child(desktop_switch(
+                        "minimized",
+                        t!("set.start_min"),
+                        t!("set.start_min_desc"),
+                        prefs.start_minimized,
+                        &desktop,
+                        |s, v| s.start_minimized = v,
                         cx,
                     ))
                 })
-                // macOS / Linux grant TUN to the core binary from the TUN switch instead.
-                .when(cfg!(windows), |d| {
-                    d.child(setting_row(
-                        t!("set.run_admin"),
-                        Some(t!("set.run_admin_desc")),
-                        Toggle::new("run-admin")
-                            .checked(s.run_as_admin)
-                            .on_change(|v, _, cx| super::toggle_run_as_admin(*v, cx)),
-                        cx,
-                    ))
-                })
-                .child(switch_row(
-                    "minimized",
-                    t!("set.start_min"),
-                    t!("set.start_min_desc"),
-                    s.start_minimized,
-                    e,
-                    |s, v| s.start_minimized = v,
-                    cx,
-                ))
                 .child(switch_row(
                     "autoconnect",
                     t!("set.autoconnect"),
@@ -1349,22 +1283,22 @@ impl Render for SettingsPage {
                     |s, v| s.auto_start_core = v,
                     cx,
                 ))
-                .child(switch_row(
+                .child(desktop_switch(
                     "tray",
                     t!("set.close_tray"),
                     t!("set.close_tray_desc"),
-                    s.close_to_tray,
-                    e,
+                    prefs.close_to_tray,
+                    &desktop,
                     |s, v| s.close_to_tray = v,
                     cx,
                 ))
-                .when(s.close_to_tray, |d| {
-                    d.child(switch_row(
+                .when(prefs.close_to_tray, |d| {
+                    d.child(desktop_switch(
                         "lightweight",
                         t!("set.lightweight"),
                         t!("set.lightweight_desc"),
-                        s.lightweight,
-                        e,
+                        prefs.lightweight,
+                        &desktop,
                         |s, v| s.lightweight = v,
                         cx,
                     ))
@@ -1373,26 +1307,32 @@ impl Render for SettingsPage {
             graphics,
             #[cfg(windows)]
             self.privacy_section(cx).into_any_element(),
-            self.updates_section(cx).into_any_element(),
+            if engine.is_isolated() {
+                card(cx)
+                    .child(t!("route.isolated", s.mixed_port))
+                    .into_any_element()
+            } else {
+                self.updates_section(cx).into_any_element()
+            },
             self.core_section(cx).into_any_element(),
-            card(cx)
-                .gap_1()
-                .child(section_title(t!("set.proxy"), cx))
-                .child(setting_row(
-                    t!("set.mixed_port"),
-                    Some(t!("set.mixed_port_desc")),
-                    self.input(F::MixedPort),
-                    cx,
-                ))
-                .child(switch_row(
-                    "lan",
-                    t!("set.lan"),
-                    t!("set.lan_desc"),
-                    s.allow_lan,
-                    e,
-                    |s, v| s.allow_lan = v,
-                    cx,
-                ))
+            settings_card(t!("set.proxy"), cx)
+                .when(!engine.is_isolated(), |d| {
+                    d.child(setting_row(
+                        t!("set.mixed_port"),
+                        Some(t!("set.mixed_port_desc")),
+                        self.input(F::MixedPort),
+                        cx,
+                    ))
+                    .child(switch_row(
+                        "lan",
+                        t!("set.lan"),
+                        t!("set.lan_desc"),
+                        s.allow_lan,
+                        e,
+                        |s, v| s.allow_lan = v,
+                        cx,
+                    ))
+                })
                 .child(switch_row(
                     "udp",
                     t!("set.proxy_udp"),
@@ -1411,115 +1351,122 @@ impl Render for SettingsPage {
                     |s, v| s.block_quic = v,
                     cx,
                 ))
-                .child(switch_row(
-                    "sysproxy2",
-                    t!("set.sysproxy"),
-                    t!("set.sysproxy_desc"),
-                    s.system_proxy,
-                    e,
-                    |s, v| s.system_proxy = v,
-                    cx,
-                ))
-                .child(setting_row(
-                    t!("set.bypass"),
-                    Some(t!("set.bypass_desc")),
-                    self.input(F::Bypass),
-                    cx,
-                ))
-                .into_any_element(),
-            card(cx)
-                .gap_1()
-                .child(section_title(t!("set.tun"), cx))
-                .child(setting_row(
-                    t!("set.tun_enable"),
-                    Some(if engine.tun_permitted() {
-                        t!("set.tun_enable_desc")
-                    } else if cfg!(windows) {
-                        t!("set.tun_enable_desc_admin")
-                    } else {
-                        t!("set.tun_enable_desc_grant")
-                    }),
-                    Toggle::new("tun2")
-                        .checked(s.tun_enabled)
-                        .on_change(|v, _, cx| super::toggle_tun(*v, cx)),
-                    cx,
-                ))
-                .child(setting_row(
-                    t!("set.stack"),
-                    Some(t!("set.stack_desc")),
-                    choice_right(
-                        "stack",
-                        s.tun_stack,
-                        TunStack::ALL
-                            .iter()
-                            .map(|v| (SharedString::from(v.as_str()), *v))
-                            .collect(),
-                        move |v, _, _| es.update_settings(|s| s.tun_stack = v),
-                    ),
-                    cx,
-                ))
-                .child(switch_row(
-                    "strict",
-                    t!("set.strict"),
-                    if s.game_direct_bypass && s.tun_strict_route {
-                        t!("set.strict_relaxed")
-                    } else {
-                        t!("set.strict_desc")
-                    },
-                    s.tun_strict_route,
-                    e,
-                    |s, v| s.tun_strict_route = v,
-                    cx,
-                ))
-                .child(setting_row(
-                    t!("set.game_direct"),
-                    Some(t!("set.game_direct_desc")),
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            btn("game-direct-edit")
-                                .small()
-                                .label(t!("btn.manage_list"))
-                                .on_click(|_, window, cx| open_game_direct_dialog(window, cx)),
-                        )
-                        .child(
-                            Toggle::new("game-direct")
-                                .checked(s.game_direct_bypass)
-                                .on_change({
-                                    let e = e.clone();
-                                    move |v, _, _| e.update_settings(|s| s.game_direct_bypass = *v)
-                                }),
-                        ),
-                    cx,
-                ))
-                .when(s.game_direct_bypass, |d| {
-                    let t = cx.theme();
-                    d.child(
-                        h_flex()
-                            .items_start()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .my_1()
-                            .rounded(t.radius)
-                            .bg(t.warning.opacity(0.10))
-                            .border_1()
-                            .border_color(t.warning.opacity(0.24))
-                            .text_xs()
-                            .line_height(rems(1.15))
-                            .text_color(t.warning)
-                            .child(div().flex_none().h(rems(1.15)).flex().items_center().child(
-                                gpui_kit::component::Icon::new(IconName::TriangleAlert).xsmall(),
-                            ))
-                            .child(div().flex_1().min_w_0().child(t!("set.game_direct_warn"))),
-                    )
+                .when(!engine.is_isolated(), |d| {
+                    d.child(switch_row(
+                        "sysproxy2",
+                        t!("set.sysproxy"),
+                        t!("set.sysproxy_desc"),
+                        s.system_proxy,
+                        e,
+                        |s, v| s.system_proxy = v,
+                        cx,
+                    ))
+                    .child(setting_row(
+                        t!("set.bypass"),
+                        Some(t!("set.bypass_desc")),
+                        self.input(F::Bypass),
+                        cx,
+                    ))
                 })
-                .child(setting_row(t!("set.mtu"), None, self.input(F::TunMtu), cx))
                 .into_any_element(),
-            card(cx)
-                .gap_1()
-                .child(section_title(t!("set.dns"), cx))
+            if engine.is_isolated() {
+                div().hidden().into_any_element()
+            } else {
+                settings_card(t!("set.tun"), cx)
+                    .child(setting_row(
+                        t!("set.tun_enable"),
+                        Some(if engine.tun_permitted() {
+                            t!("set.tun_enable_desc")
+                        } else if cfg!(windows) {
+                            t!("set.tun_enable_desc_admin")
+                        } else {
+                            t!("set.tun_enable_desc_grant")
+                        }),
+                        Toggle::new("tun2")
+                            .checked(s.tun_enabled)
+                            .on_change(|v, _, cx| super::toggle_tun(*v, cx)),
+                        cx,
+                    ))
+                    .child(setting_row(
+                        t!("set.stack"),
+                        Some(t!("set.stack_desc")),
+                        choice_right(
+                            "stack",
+                            s.tun_stack,
+                            TunStack::ALL
+                                .iter()
+                                .map(|v| (SharedString::from(v.as_str()), *v))
+                                .collect(),
+                            move |v, _, _| es.update_settings(|s| s.tun_stack = v),
+                        ),
+                        cx,
+                    ))
+                    .child(switch_row(
+                        "strict",
+                        t!("set.strict"),
+                        if s.game_direct_bypass && s.tun_strict_route {
+                            t!("set.strict_relaxed")
+                        } else {
+                            t!("set.strict_desc")
+                        },
+                        s.tun_strict_route,
+                        e,
+                        |s, v| s.tun_strict_route = v,
+                        cx,
+                    ))
+                    .child(setting_row(
+                        t!("set.game_direct"),
+                        Some(t!("set.game_direct_desc")),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                btn("game-direct-edit")
+                                    .small()
+                                    .label(t!("btn.manage_list"))
+                                    .on_click(|_, window, cx| open_game_direct_dialog(window, cx)),
+                            )
+                            .child(
+                                Toggle::new("game-direct")
+                                    .checked(s.game_direct_bypass)
+                                    .on_change({
+                                        let e = e.clone();
+                                        move |v, _, _| {
+                                            e.update_settings(|s| s.game_direct_bypass = *v)
+                                        }
+                                    }),
+                            ),
+                        cx,
+                    ))
+                    .when(s.game_direct_bypass, |d| {
+                        let t = cx.theme();
+                        d.child(
+                            h_flex()
+                                .items_start()
+                                .gap_2()
+                                .px_3()
+                                .py_2()
+                                .my_1()
+                                .rounded(t.radius)
+                                .bg(t.warning.opacity(0.10))
+                                .border_1()
+                                .border_color(t.warning.opacity(0.24))
+                                .text_xs()
+                                .line_height(rems(1.15))
+                                .text_color(t.warning)
+                                .child(
+                                    div().flex_none().h(rems(1.15)).flex().items_center().child(
+                                        gpui_kit::component::Icon::new(IconName::TriangleAlert)
+                                            .xsmall(),
+                                    ),
+                                )
+                                .child(div().flex_1().min_w_0().child(t!("set.game_direct_warn"))),
+                        )
+                    })
+                    .child(setting_row(t!("set.mtu"), None, self.input(F::TunMtu), cx))
+                    .into_any_element()
+            },
+            settings_card(t!("set.dns"), cx)
                 .child(setting_row(
                     t!("set.dns_remote"),
                     Some(t!("set.dns_remote_desc")),
@@ -1551,9 +1498,7 @@ impl Render for SettingsPage {
                     cx,
                 ))
                 .into_any_element(),
-            card(cx)
-                .gap_1()
-                .child(section_title(t!("set.subs"), cx))
+            settings_card(t!("set.subs"), cx)
                 .child(setting_row(
                     t!("set.ua"),
                     Some(t!("set.ua_desc")),
@@ -1582,9 +1527,7 @@ impl Render for SettingsPage {
                     cx,
                 ))
                 .into_any_element(),
-            card(cx)
-                .gap_1()
-                .child(section_title(t!("set.advanced"), cx))
+            settings_card(t!("set.advanced"), cx)
                 .child(setting_row(
                     t!("set.log_level"),
                     None,
@@ -1593,12 +1536,14 @@ impl Render for SettingsPage {
                     }),
                     cx,
                 ))
-                .child(setting_row(
-                    t!("set.api_port"),
-                    Some(t!("set.api_port_desc")),
-                    self.input(F::ApiPort),
-                    cx,
-                ))
+                .when(!engine.is_isolated(), |d| {
+                    d.child(setting_row(
+                        t!("set.api_port"),
+                        Some(t!("set.api_port_desc")),
+                        self.input(F::ApiPort),
+                        cx,
+                    ))
+                })
                 .child(setting_row(
                     t!("set.test_url"),
                     None,

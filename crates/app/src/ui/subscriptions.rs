@@ -112,7 +112,7 @@ impl SubscriptionsPage {
                 })
             })
             .when(selected, |d| {
-                d.border_color(t.primary).bg(t.primary.opacity(0.05))
+                d.border_color(t.primary).bg(selected_surface(cx, 0.05))
             })
             .child(
                 h_flex()
@@ -155,6 +155,7 @@ impl SubscriptionsPage {
                                         div()
                                             .min_w_0()
                                             .font_weight(FontWeight::SEMIBOLD)
+                                            .line_height(gpui_kit::relative(1.4))
                                             .truncate()
                                             .child(if sub.name.is_empty() {
                                                 t!("subs.untitled").to_string()
@@ -191,6 +192,7 @@ impl SubscriptionsPage {
                                 div()
                                     .text_xs()
                                     .text_color(t.muted_foreground)
+                                    .line_height(gpui_kit::relative(1.4))
                                     .truncate()
                                     .child(if remote {
                                         sub.source_host()
@@ -756,10 +758,10 @@ impl SubEditor {
             sub.interval_min = 5;
         }
         for re in [&sub.include, &sub.exclude] {
-            if !re.is_empty() {
-                if let Err(e) = boxpilot_core::convert::filter_nodes(vec![], re, "") {
-                    return self.fail(e, cx);
-                }
+            if !re.is_empty()
+                && let Err(e) = boxpilot_core::convert::filter_nodes(vec![], re, "")
+            {
+                return self.fail(e, cx);
             }
         }
         let content = if self.local {

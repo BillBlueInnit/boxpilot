@@ -1,4 +1,4 @@
-use boxpilot_core::engine::TUN_NEEDS_ADMIN;
+use boxpilot_core::CoreFailure;
 use boxpilot_core::model::ProxyMode;
 use boxpilot_core::{CoreDownloadState, CoreStatus};
 use gpui_kit::AnimationExt as _;
@@ -48,14 +48,14 @@ impl DashboardPage {
         let groups = self.state.read(cx).engine.groups();
         let proxy = groups.iter().find(|g| g.name == "Proxy")?;
         let mut label = outbound_label(&proxy.now);
-        if let Some(inner) = groups.iter().find(|g| g.name == proxy.now) {
-            if !inner.now.is_empty() {
-                label = format!(
-                    "{} → {}",
-                    outbound_label(&inner.name),
-                    outbound_label(&inner.now)
-                );
-            }
+        if let Some(inner) = groups.iter().find(|g| g.name == proxy.now)
+            && !inner.now.is_empty()
+        {
+            label = format!(
+                "{} → {}",
+                outbound_label(&inner.name),
+                outbound_label(&inner.now)
+            );
         }
         Some(label)
     }
@@ -146,14 +146,14 @@ impl DashboardPage {
                         engine.start();
                     }
                 });
-            b = if running { b.outline() } else { b.primary() };
+            b = if running { b.secondary() } else { b.primary() };
             if running {
                 // Restart without a disconnect/connect round trip (applies a stuck core or new files).
                 h_flex()
                     .gap_2()
                     .child(hinted_button("hero-restart", t!("tip.restart_core"), |b| {
                         b.large()
-                            .outline()
+                            .secondary()
                             .icon(IconName::RefreshCw)
                             .disabled(status.is_busy())
                             .on_click(move |_, _, _| engine_restart.restart())
@@ -212,6 +212,7 @@ impl DashboardPage {
                             div()
                                 .text_sm()
                                 .text_color(t.muted_foreground)
+                                .line_height(gpui_kit::relative(1.4))
                                 .truncate()
                                 .child(detail),
                         ),
@@ -219,7 +220,7 @@ impl DashboardPage {
                 .child(div().flex_none().child(action)),
         );
         if let CoreStatus::Failed(msg) = &status {
-            let needs_admin = msg.contains(TUN_NEEDS_ADMIN);
+            let needs_admin = matches!(msg, CoreFailure::TunPermission);
             c = c.child(anim::enter(
                 h_flex()
                     .gap_3()
@@ -288,12 +289,19 @@ impl DashboardPage {
                             .text_color(color)
                             .child(icon.into().size(dp(15.))),
                     )
-                    .child(div().min_w_0().truncate().child(label.to_string())),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .line_height(gpui_kit::relative(1.4))
+                            .truncate()
+                            .child(label.to_string()),
+                    ),
             )
             .child(
                 div()
                     .text_2xl()
                     .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(gpui_kit::relative(1.4))
                     .truncate()
                     .child(value),
             )
@@ -301,6 +309,7 @@ impl DashboardPage {
                 div()
                     .text_xs()
                     .text_color(t.muted_foreground)
+                    .line_height(gpui_kit::relative(1.4))
                     .truncate()
                     .child(sub),
             )
@@ -426,45 +435,56 @@ impl DashboardPage {
                 ),
                 cx,
             ))
-            .child(divider(cx))
-            .child(setting_row(
-                t!("quick.sysproxy"),
-                Some(t!("quick.sysproxy_desc")),
-                Toggle::new("sysproxy")
-                    .checked(s.system_proxy)
-                    .on_change(move |v, _, _| {
-                        let v = *v;
-                        e2.update_settings(|s| s.system_proxy = v)
-                    }),
-                cx,
-            ))
-            .child(divider(cx))
-            .child(setting_row(
-                t!("quick.tun"),
-                Some(if tun_ok {
-                    t!("quick.tun_desc")
-                } else if cfg!(windows) {
-                    t!("quick.tun_desc_admin")
-                } else {
-                    t!("quick.tun_desc_grant")
-                }),
-                Toggle::new("tun")
-                    .checked(s.tun_enabled)
-                    .on_change(|v, _, cx| super::toggle_tun(*v, cx)),
-                cx,
-            ))
-            .child(divider(cx))
-            .child(setting_row(
-                t!("quick.lan"),
-                Some(t!("quick.lan_desc")),
-                Toggle::new("lan")
-                    .checked(s.allow_lan)
-                    .on_change(move |v, _, _| {
-                        let v = *v;
-                        e3.update_settings(|s| s.allow_lan = v)
-                    }),
-                cx,
-            ))
+            .when(engine.is_isolated(), |d| {
+                d.child(divider(cx)).child(
+                    div()
+                        .py_2()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("route.isolated", s.mixed_port)),
+                )
+            })
+            .when(!engine.is_isolated(), |d| {
+                d.child(divider(cx))
+                    .child(setting_row(
+                        t!("quick.sysproxy"),
+                        Some(t!("quick.sysproxy_desc")),
+                        Toggle::new("sysproxy").checked(s.system_proxy).on_change(
+                            move |v, _, _| {
+                                let v = *v;
+                                e2.update_settings(|s| s.system_proxy = v)
+                            },
+                        ),
+                        cx,
+                    ))
+                    .child(divider(cx))
+                    .child(setting_row(
+                        t!("quick.tun"),
+                        Some(if tun_ok {
+                            t!("quick.tun_desc")
+                        } else if cfg!(windows) {
+                            t!("quick.tun_desc_admin")
+                        } else {
+                            t!("quick.tun_desc_grant")
+                        }),
+                        Toggle::new("tun")
+                            .checked(s.tun_enabled)
+                            .on_change(|v, _, cx| super::toggle_tun(*v, cx)),
+                        cx,
+                    ))
+                    .child(divider(cx))
+                    .child(setting_row(
+                        t!("quick.lan"),
+                        Some(t!("quick.lan_desc")),
+                        Toggle::new("lan")
+                            .checked(s.allow_lan)
+                            .on_change(move |v, _, _| {
+                                let v = *v;
+                                e3.update_settings(|s| s.allow_lan = v)
+                            }),
+                        cx,
+                    ))
+            })
     }
 
     /// The node traffic actually leaves through, followed from Proxy through
@@ -552,6 +572,7 @@ impl DashboardPage {
                 .child(
                     div()
                         .min_w_0()
+                        .line_height(gpui_kit::relative(1.4))
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(outbound_label(&now)),
@@ -562,6 +583,7 @@ impl DashboardPage {
                 div()
                     .text_xs()
                     .text_color(t.muted_foreground)
+                    .line_height(gpui_kit::relative(1.4))
                     .truncate()
                     .child(route),
             )
@@ -670,6 +692,7 @@ impl DashboardPage {
                                         div()
                                             .text_sm()
                                             .min_w_0()
+                                            .line_height(gpui_kit::relative(1.4))
                                             .truncate()
                                             .child(sub.name.clone()),
                                     ),
@@ -680,6 +703,7 @@ impl DashboardPage {
                                     .text_color(t.muted_foreground)
                                     .flex_shrink_0()
                                     .max_w(relative(0.6))
+                                    .line_height(gpui_kit::relative(1.4))
                                     .truncate()
                                     .child(t!("subs.nodes_updated", sub.node_count, updated)),
                             ),
@@ -766,9 +790,8 @@ impl Render for TrafficPlot {
                         &wave,
                         channel,
                         color,
-                        start,
+                        gpui_kit::point(start, bounds.bottom() - pad),
                         step,
-                        bounds.bottom() - pad,
                         height,
                         window,
                     );
@@ -830,13 +853,13 @@ fn paint_wave(
     run: &[WavePoint],
     channel: usize,
     color: Hsla,
-    start: gpui_kit::Pixels,
+    origin: gpui_kit::Point<gpui_kit::Pixels>,
     step: gpui_kit::Pixels,
-    floor: gpui_kit::Pixels,
     height: gpui_kit::Pixels,
     window: &mut Window,
 ) {
     use gpui_kit::{PathBuilder, point};
+    let (start, floor) = (origin.x, origin.y);
     let mut fill = PathBuilder::fill();
     let mut edge = PathBuilder::stroke(dp(1.8));
     fill.move_to(point(start + step * run[0].0, floor));

@@ -63,6 +63,8 @@ impl ProxiesPage {
                 let selected = g.name == current;
                 let name = g.name.clone();
                 let (primary, border, muted_bg) = (t.primary, t.border, t.muted);
+                let selected_fill = selected_surface(cx, 0.10);
+                let normal_fill = surface(cx);
                 div()
                     .id(("group", i))
                     .px_3()
@@ -90,7 +92,13 @@ impl ProxiesPage {
                             .gap_2()
                             .items_center()
                             .min_w_0()
-                            .child(div().min_w_0().truncate().child(outbound_label(&g.name)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .line_height(gpui_kit::relative(1.4))
+                                    .truncate()
+                                    .child(outbound_label(&g.name)),
+                            )
                             .child(
                                 div()
                                     .flex_none()
@@ -107,7 +115,7 @@ impl ProxiesPage {
                         move |d, p| {
                             let p = p.0.clamp(0.0, 1.0);
                             d.border_color(p.interpolate_hsla(border, primary))
-                                .bg(primary.opacity(0.08 * p))
+                                .bg(p.interpolate_hsla(normal_fill, selected_fill))
                         },
                     )
             }))
@@ -198,6 +206,7 @@ impl ProxiesPage {
         let (g, n) = (group.name.clone(), member.name.clone());
         let e_sel = engine.clone();
         let (primary, border, bg) = (t.primary, hairline(cx), surface(cx));
+        let selected_bg = selected_surface(cx, 0.07);
         div()
             .id(SharedString::from(format!("node-{}-{idx}", group.name)))
             .group("node-card")
@@ -239,6 +248,7 @@ impl ProxiesPage {
                                     } else {
                                         FontWeight::NORMAL
                                     })
+                                    .line_height(gpui_kit::relative(1.4))
                                     .truncate()
                                     .child(outbound_label(&member.name)),
                             )
@@ -287,6 +297,7 @@ impl ProxiesPage {
                                     .min_w_0()
                                     .text_xs()
                                     .text_color(t.muted_foreground)
+                                    .line_height(gpui_kit::relative(1.4))
                                     .truncate()
                                     .child(subtitle),
                             )
@@ -337,7 +348,7 @@ impl ProxiesPage {
                 move |d, p| {
                     let p = p.0.clamp(0.0, 1.0);
                     d.border_color(p.interpolate_hsla(border, primary))
-                        .bg(p.interpolate_hsla(bg, primary.opacity(0.07)))
+                        .bg(p.interpolate_hsla(bg, selected_bg))
                 },
             )
     }
@@ -350,7 +361,6 @@ type SetPick = std::rc::Rc<dyn Fn(Option<AutoStrategy>, String)>;
 /// Auto always picks; a rule-set group can also be left to the user.
 fn pick_line(
     id: &str,
-    engine: &std::sync::Arc<boxpilot_core::Engine>,
     group: &ProxyGroup,
     pick: Option<AutoStrategy>,
     manual: bool,
@@ -372,7 +382,7 @@ fn pick_line(
     let mut regions: Vec<(SharedString, String)> =
         vec![(t!("auto.region_any").into(), String::new())];
     regions.extend(
-        engine
+        AppState::engine(cx)
             .country_counts_for(&group.name)
             .into_iter()
             .map(|(code, n)| (SharedString::from(format!("{code} · {n}")), code)),
@@ -422,13 +432,14 @@ fn pick_line(
         .child(
             div()
                 .min_w_0()
+                .line_height(gpui_kit::relative(1.4))
                 .truncate()
                 .text_color(t.foreground)
                 .child(t!("proxies.current", outbound_label(&group.now))),
         )
 }
 
-fn auto_label(a: AutoStrategy) -> &'static str {
+pub(super) fn auto_label(a: AutoStrategy) -> &'static str {
     match a {
         AutoStrategy::Quickest => t!("auto.quickest"),
         AutoStrategy::Steady => t!("auto.steady"),
@@ -617,7 +628,6 @@ impl Render for ProxiesPage {
             });
             pick_line(
                 "auto",
-                &engine,
                 &group,
                 Some(s.auto_strategy),
                 false,
@@ -626,6 +636,28 @@ impl Render for ProxiesPage {
                 cx,
             )
             .into_any_element()
+        } else if let Some(route) = engine.priority_group(&group.name) {
+            let state = self.state.clone();
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .items_center()
+                .child(super::proxies::auto_label(route.strategy))
+                .child(t!("proxies.current", outbound_label(&group.now)))
+                .child(
+                    btn("edit-priority")
+                        .small()
+                        .label(t!("nav.rules"))
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |s, cx| {
+                                s.open_rules(
+                                    crate::state::RuleTarget::Priority(route.id.clone()),
+                                    cx,
+                                )
+                            });
+                        }),
+                )
+                .into_any_element()
         } else if let Some(rule_set) = engine.rule_group(&group.name) {
             let e = engine.clone();
             let id = rule_set.id.clone();
@@ -639,7 +671,6 @@ impl Render for ProxiesPage {
                 .justify_between()
                 .child(pick_line(
                     "rule-group",
-                    &engine,
                     &group,
                     rule_set.pick,
                     true,
@@ -663,7 +694,7 @@ impl Render for ProxiesPage {
                                 .label(t!("proxies.edit_in_rules"))
                                 .on_click(move |_, _, cx| {
                                     state_nav.update(cx, |s, cx| {
-                                        s.set_page(crate::state::Page::Rules, cx)
+                                        s.open_rules(crate::state::RuleTarget::Services, cx)
                                     });
                                 }),
                         ),
@@ -683,7 +714,6 @@ impl Render for ProxiesPage {
                 .justify_between()
                 .child(pick_line(
                     "custom-group",
-                    &engine,
                     &group,
                     custom_group.pick,
                     true,
@@ -707,7 +737,7 @@ impl Render for ProxiesPage {
                                 .label(t!("proxies.edit_in_rules"))
                                 .on_click(move |_, _, cx| {
                                     state_nav.update(cx, |s, cx| {
-                                        s.set_page(crate::state::Page::Rules, cx)
+                                        s.open_rules(crate::state::RuleTarget::Groups, cx)
                                     });
                                 }),
                         ),
@@ -729,6 +759,7 @@ impl Render for ProxiesPage {
                 .child(
                     div()
                         .min_w_0()
+                        .line_height(gpui_kit::relative(1.4))
                         .truncate()
                         .text_color(t.foreground)
                         .child(t!("proxies.current", outbound_label(&group.now))),

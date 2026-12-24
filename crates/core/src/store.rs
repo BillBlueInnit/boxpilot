@@ -1,5 +1,6 @@
 //! On-disk persistence: settings, subscriptions and converted nodes.
 
+mod group_edit;
 mod recovery;
 
 use std::collections::HashSet;
@@ -308,6 +309,32 @@ impl Store {
     fn save<T: Serialize + ?Sized>(&self, path: &Path, data: &T) -> Result<()> {
         self.require_write(path)?;
         write_json(path, data)
+    }
+
+    /// Migrate only an absent list. An unreadable file may contain newer edits.
+    pub(crate) fn load_custom_rules(&self, legacy: &str) -> Result<String> {
+        let path = self.paths.custom_rules_file();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !legacy.trim().is_empty() {
+                    self.save_custom_rules(legacy)?;
+                }
+                Ok(legacy.to_owned())
+            }
+            Err(e) => {
+                let _ = self
+                    .recovery
+                    .block(&path, format!("cannot read custom rules: {e}"));
+                Ok(String::new())
+            }
+        }
+    }
+
+    pub(crate) fn save_custom_rules(&self, text: &str) -> Result<()> {
+        let path = self.paths.custom_rules_file();
+        self.require_write(&path)?;
+        write_atomic(&path, text.as_bytes())
     }
 
     pub fn load_settings(&self) -> Settings {

@@ -50,13 +50,22 @@ pub struct SysProxyState {
     pub server: String,
 }
 
-/// Linux: polkit could not ask for the password (no authentication agent,
-/// as under many tiling window managers, or no polkit at all), so the app
-/// asks for it and runs the grant through `sudo`.
-pub const NEEDS_PASSWORD: &str = "the administrator password is needed";
+/// Distinguish authentication prompts from cancellations and other OS errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantError {
+    PasswordRequired,
+    WrongPassword,
+}
 
-/// Linux: `sudo` turned the password down.
-pub const WRONG_PASSWORD: &str = "incorrect password";
+impl std::fmt::Display for GrantError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::PasswordRequired => "the administrator password is needed",
+            Self::WrongPassword => "incorrect password",
+        })
+    }
+}
+impl std::error::Error for GrantError {}
 
 #[cfg(windows)]
 mod imp {
@@ -1288,7 +1297,7 @@ mod imp {
 
     /// Asks for the administrator password through polkit. Without a polkit
     /// agent to ask (tiling window managers often run none), passwordless
-    /// `sudo` is tried; failing that the error is [`NEEDS_PASSWORD`] and the
+    /// `sudo` is tried; failing that the error is [`GrantError::PasswordRequired`] and the
     /// caller asks for the password itself (see [`grant_tun_privilege_sudo`]).
     #[cfg(not(target_os = "macos"))]
     pub fn grant_tun_privilege(core: &Path) -> Result<()> {
@@ -1326,7 +1335,7 @@ mod imp {
         if quiet.is_ok_and(|o| o.status.success()) {
             return Ok(());
         }
-        bail!(NEEDS_PASSWORD)
+        bail!(GrantError::PasswordRequired)
     }
 
     /// Runs the grant through `sudo` with the password the user typed.
@@ -1358,7 +1367,7 @@ mod imp {
             || err.contains("Sorry, try again")
             || err.contains("no password was provided")
         {
-            bail!(WRONG_PASSWORD);
+            bail!(GrantError::WrongPassword);
         }
         let err: Vec<&str> = err
             .lines()

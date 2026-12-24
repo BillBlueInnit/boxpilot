@@ -96,13 +96,13 @@ impl ToastHost {
     }
 
     fn dismiss(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(item) = self.items.iter_mut().find(|t| t.id == id) {
-            if !item.closing {
-                item.closing = true;
-                item.close_elapsed = Duration::ZERO;
-                self.ensure_ticker(window, cx);
-                cx.notify();
-            }
+        if let Some(item) = self.items.iter_mut().find(|t| t.id == id)
+            && !item.closing
+        {
+            item.closing = true;
+            item.close_elapsed = Duration::ZERO;
+            self.ensure_ticker(window, cx);
+            cx.notify();
         }
     }
 

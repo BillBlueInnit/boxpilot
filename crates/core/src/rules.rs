@@ -74,6 +74,9 @@ pub struct RuleProvider {
     pub region: String,
     /// Curated service preset id (e.g. `"ai"`, `"youtube"`), if added from the library / profile.
     pub preset: Option<String>,
+    /// Services explicitly added from the library stay when the base profile changes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub user_added: bool,
     /// Short human-friendly description shown instead of raw URLs.
     pub description: String,
 }
@@ -97,12 +100,34 @@ impl Default for RuleProvider {
             pick: None,
             region: String::new(),
             preset: None,
+            user_added: false,
             description: String::new(),
         }
     }
 }
 
+/// Stable within a class. A manually supplied rule-set always overrides
+/// a library preset, even if a profile was applied later.
+pub fn ordered_providers(providers: &[RuleProvider]) -> Vec<&RuleProvider> {
+    let mut ordered: Vec<_> = providers.iter().filter(|p| p.enabled).collect();
+    ordered.sort_by_key(|p| p.priority_class());
+    ordered
+}
+
 impl RuleProvider {
+    pub fn priority_class(&self) -> u8 {
+        if self.preset.is_none() {
+            0
+        } else if self.user_added {
+            1
+        } else {
+            2
+        }
+    }
+    pub fn is_ai(&self) -> bool {
+        self.preset.as_deref() == Some("ai")
+    }
+
     pub fn is_remote(&self) -> bool {
         let s = self.source.trim();
         s.starts_with("http://") || s.starts_with("https://")
@@ -745,22 +770,8 @@ pub const SERVICE_PRESETS: &[ServicePreset] = &[
         geosite: "category-ai-!cn",
         default_target: "proxy",
         default_own_group: true,
-        sample_domains: &[
-            "openai.com",
-            "chatgpt.com",
-            "oaistatic.com",
-            "claude.ai",
-            "anthropic.com",
-            "gemini.google.com",
-            "aistudio.google.com",
-            "perplexity.ai",
-            "grok.com",
-            "x.ai",
-            "cursor.sh",
-            "cursor.com",
-            "poe.com",
-            "copilot.microsoft.com",
-        ],
+        // These ship as real inline rules, not approximations of a remote file.
+        sample_domains: &[],
     },
     ServicePreset {
         id: "github",
@@ -1677,6 +1688,7 @@ pub fn ungroup_custom_rule_group_in_text(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleMatchLayer {
+    Priority { id: String },
     PrivateIp,
     CustomRule { line_index: usize },
     CustomGroup { id: String, name: String },
@@ -1699,7 +1711,7 @@ pub struct RuleMatchResult {
 
 /// Evaluates `query` (URL, domain, IP, `host:port`, or process name) against the
 /// exact routing priority:
-/// Private IP -> Ungrouped Custom Rules -> Custom Rule Groups (in order) -> Enabled Rule-sets -> Built-in -> Fallback.
+/// System and mode rules -> manual routes -> custom text/groups -> imported sets -> service presets -> fallback.
 pub fn match_rule_query(
     query: &str,
     settings: &crate::model::Settings,
@@ -1725,6 +1737,23 @@ pub fn match_rule_query(
             layer: RuleMatchLayer::PrivateIp,
             rule: "ip_is_private".into(),
             target: "direct".into(),
+            approximate: false,
+        });
+    }
+
+    if settings.mode != crate::model::ProxyMode::Rule {
+        return Some(RuleMatchResult {
+            query: raw.to_string(),
+            layer: RuleMatchLayer::BuiltIn {
+                name: "Mode".into(),
+            },
+            rule: settings.mode.as_str().to_string(),
+            target: if settings.mode == crate::model::ProxyMode::Global {
+                "proxy"
+            } else {
+                "direct"
+            }
+            .into(),
             approximate: false,
         });
     }
@@ -1762,6 +1791,28 @@ pub fn match_rule_query(
         }
     }
 
+    if settings.mode == crate::model::ProxyMode::Rule
+        && let Some(r) = settings
+            .routing
+            .rules
+            .iter()
+            .find(|r| r.matches(domain.as_deref(), ip, port, process.as_deref()))
+    {
+        return Some(RuleMatchResult {
+            query: raw.into(),
+            layer: RuleMatchLayer::Priority { id: r.id.clone() },
+            rule: r.label(),
+            target: match r.output {
+                crate::routing::Output::Direct => "direct".into(),
+                crate::routing::Output::Reject => "reject".into(),
+                crate::routing::Output::Auto => "Auto".into(),
+                crate::routing::Output::Fixed => r.fixed.clone(),
+                crate::routing::Output::Proxy => "proxy".into(),
+                crate::routing::Output::Group => r.pool_id.clone(),
+            },
+            approximate: false,
+        });
+    }
     // Helper to test one parsed custom rule against the query.
     let mut saw_opaque_geosite = false;
     let mut eval_custom = |r: &CustomRule| -> Option<bool> {
@@ -1885,12 +1936,24 @@ pub fn match_rule_query(
 
     // 3. Enabled rule-sets in order.
     let mut saw_binary_provider = false;
-    for p in providers.iter().filter(|p| p.enabled) {
+    for p in ordered_providers(providers) {
         let target = if p.own_group && p.can_own_group() {
             p.name.clone()
         } else {
             p.target.clone()
         };
+        if p.is_ai() && domain.as_deref().is_some_and(crate::routing::ai_domain) {
+            return Some(RuleMatchResult {
+                query: raw.to_string(),
+                layer: RuleMatchLayer::RuleSet {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                },
+                rule: p.name.clone(),
+                target,
+                approximate: saw_binary_provider || saw_opaque_geosite,
+            });
+        }
         // Exact match for local JSON source rule-sets.
         if p.stored == Some(RuleFormat::SingBoxSource) {
             if let Some(path) = crate::config::provider_file(rule_set_dir, p)
@@ -2040,7 +2103,9 @@ fn parse_test_query(
     // Heuristic: looks like an app/process if ends with .exe/.app or has no dot and isn't a URL.
     let lower = host.to_ascii_lowercase();
     let looks_process = lower.ends_with(".exe")
-        || lower.ends_with(".app")
+        || (lower.ends_with(".app")
+            && !trimmed.contains("://")
+            && !crate::routing::ai_domain(&lower))
         || trimmed.contains('\\')
         || (!trimmed.contains("://") && !lower.contains('.'));
     if looks_process {
@@ -2056,7 +2121,7 @@ fn parse_test_query(
     )
 }
 
-fn domain_matches_suffix(domain: &str, suffix: &str) -> bool {
+pub(crate) fn domain_matches_suffix(domain: &str, suffix: &str) -> bool {
     let d = domain.trim_end_matches('.').to_ascii_lowercase();
     let s = suffix
         .trim()
@@ -2069,7 +2134,7 @@ fn domain_matches_suffix(domain: &str, suffix: &str) -> bool {
     d == s || (d.len() > s.len() && d.ends_with(&s) && d.as_bytes()[d.len() - s.len() - 1] == b'.')
 }
 
-fn ip_in_cidr(ip: std::net::IpAddr, cidr: &str) -> bool {
+pub(crate) fn ip_in_cidr(ip: std::net::IpAddr, cidr: &str) -> bool {
     let Some((net_s, prefix_s)) = cidr.trim().split_once('/') else {
         return cidr.trim().parse::<std::net::IpAddr>().ok() == Some(ip);
     };
@@ -2182,6 +2247,9 @@ fn json_ruleset_matches(
 
 fn domain_matches_geosite_hint(domain: &str, tag: &str) -> bool {
     let tag = tag.to_ascii_lowercase();
+    if tag == "category-ai-!cn" {
+        return crate::routing::ai_domain(domain);
+    }
     if let Some(p) = SERVICE_PRESETS.iter().find(|p| p.geosite == tag) {
         return p
             .sample_domains

@@ -380,3 +380,141 @@ async fn corrupt_settings_and_rule_documents_start_in_recovery_without_overwriti
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn invalid_rule_bytes_should_survive_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path().into());
+    fs::write(
+        paths.settings_file(),
+        br#"{"custom_rules":"DOMAIN,old.example,direct"}"#,
+    )
+    .unwrap();
+    let newer = b"# \xff\xfe\nDOMAIN,new.example,proxy";
+    fs::write(paths.custom_rules_file(), newer).unwrap();
+    let engine = open(dir.path());
+    assert!(engine.set_custom_rules("replacement".into()).is_err());
+    let actual = fs::read(paths.custom_rules_file()).unwrap();
+    assert_eq!(
+        actual, newer,
+        "Startup replaced a pre-existing rule file with the settings cache"
+    );
+    assert!(
+        !engine.recovery_messages().is_empty(),
+        "Unreadable rules should be reported"
+    );
+}
+
+#[tokio::test]
+async fn protected_groups_must_not_report_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path().into());
+    fs::write(paths.custom_rule_groups_file(), b"broken").unwrap();
+    let engine = open(dir.path());
+    let result = engine.create_custom_rule_group("work".into(), "direct".into(), false);
+    let count = engine.custom_rule_groups().len();
+    let reloaded = open(dir.path()).custom_rule_groups().len();
+    assert!(
+        result.is_err() && count == 0 && reloaded == 0,
+        "create ok: {}, visible: {count}, after restart: {reloaded}",
+        result.is_ok()
+    );
+}
+
+#[tokio::test]
+async fn successful_custom_rule_edit_should_be_visible_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path().into());
+    fs::write(paths.settings_file(), b"broken").unwrap();
+    let engine = open(dir.path());
+    let text = "DOMAIN,edited.example,direct";
+    let result = engine.set_custom_rules(text.into());
+    let in_memory = engine.settings().custom_rules;
+    assert!(
+        result.is_ok() && in_memory == text,
+        "set returned success but memory contained {in_memory:?}, disk contained {:?}",
+        fs::read_to_string(paths.custom_rules_file())
+    );
+}
+
+#[tokio::test]
+async fn group_rename_preserves_external_edits_and_committed_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open(dir.path());
+    let id = engine
+        .create_custom_rule_group("Old".into(), "direct".into(), false)
+        .unwrap();
+    engine
+        .set_custom_rules("#!group Old\nDOMAIN,a.example,direct".into())
+        .unwrap();
+    let paths = engine.paths();
+    let before = fs::read(paths.custom_rule_groups_file()).unwrap();
+    fs::write(paths.custom_rules_file(), "external edit").unwrap();
+    assert!(engine.rename_custom_rule_group(&id, "New".into()).is_err());
+    assert_eq!(engine.custom_rule_groups()[0].name, "Old");
+    assert_eq!(fs::read(paths.custom_rule_groups_file()).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(paths.custom_rules_file()).unwrap(),
+        "external edit"
+    );
+}
+
+#[tokio::test]
+async fn legacy_rules_migrate_only_once_and_only_if_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path().into());
+    fs::write(
+        paths.settings_file(),
+        br#"{"custom_rules":"DOMAIN,old.test,direct"}"#,
+    )
+    .unwrap();
+    let engine = open(dir.path());
+    assert_eq!(
+        fs::read_to_string(paths.custom_rules_file()).unwrap(),
+        "DOMAIN,old.test,direct"
+    );
+    engine.set_custom_rules(String::new()).unwrap();
+    engine.update_settings(|s| s.mixed_port = 23001);
+    let doc: Value = serde_json::from_slice(&fs::read(paths.settings_file()).unwrap()).unwrap();
+    assert!(doc.get("custom_rules").is_none());
+    assert!(open(dir.path()).settings().custom_rules.is_empty());
+}
+
+#[tokio::test]
+async fn rule_editor_does_not_overwrite_new_or_unreadable_external_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open(dir.path());
+    let path = engine.paths().custom_rules_file();
+    engine
+        .set_custom_rules("DOMAIN,old.test,direct".into())
+        .unwrap();
+    for bytes in [b"DOMAIN,editor.test,proxy".as_slice(), b"\xff"] {
+        fs::write(&path, bytes).unwrap();
+        assert!(engine.add_custom_rule("DOMAIN,other.test,direct").is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(engine.settings().custom_rules, "DOMAIN,old.test,direct");
+    }
+}
+
+#[tokio::test]
+async fn competing_rule_additions_preserve_both_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open(dir.path());
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let writers = ["DOMAIN,a.test,direct", "DOMAIN,b.test,proxy"].map(|line| {
+        let engine = engine.clone();
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            barrier.wait();
+            engine.add_custom_rule(line).unwrap()
+        })
+    });
+    for writer in writers {
+        assert!(writer.join().unwrap());
+    }
+    assert_eq!(engine.custom_rules_parsed().len(), 2);
+    assert_eq!(
+        open(dir.path()).settings().custom_rules,
+        engine.settings().custom_rules
+    );
+}

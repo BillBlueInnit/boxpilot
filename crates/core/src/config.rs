@@ -204,6 +204,9 @@ pub struct BuiltConfig {
     pub missing_rule_sets: Vec<RuleSetSpec>,
     /// The node group of each rule-set that has one: (provider id, group tag).
     pub provider_groups: Vec<(String, String)>,
+    pub priority_groups: Vec<(String, String)>,
+    /// Leaf restrictions indexed by the actual selector tag.
+    pub restricted_members: HashMap<String, Vec<String>>,
     /// The node group of each custom rule group that has one: (group id, group tag).
     pub custom_rule_groups: Vec<(String, String)>,
 }
@@ -212,12 +215,12 @@ pub fn rule_set_file(dir: &std::path::Path, tag: &str) -> std::path::PathBuf {
     dir.join(format!("{tag}.srs"))
 }
 
-struct TagAllocator {
+pub(crate) struct TagAllocator {
     used: HashSet<String>,
 }
 
 impl TagAllocator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut used: HashSet<String> = RESERVED.iter().map(|s| s.to_string()).collect();
         for slot in 0..PROBE_SLOTS {
             used.insert(probe_tag(slot));
@@ -225,7 +228,7 @@ impl TagAllocator {
         Self { used }
     }
 
-    fn alloc(&mut self, wanted: &str) -> String {
+    pub(crate) fn alloc(&mut self, wanted: &str) -> String {
         let base = if wanted.trim().is_empty() {
             "node"
         } else {
@@ -262,12 +265,23 @@ pub fn use_upstream_for_local_dns(config: &mut Value, upstream: IpAddr) {
 }
 
 pub fn build_config(input: &BuildInput) -> BuiltConfig {
+    build_config_with_countries(input, &HashMap::new())
+}
+
+pub(crate) fn build_config_with_countries(
+    input: &BuildInput,
+    countries: &HashMap<String, crate::geo::Country>,
+) -> BuiltConfig {
     let s = input.settings;
     let v = input.version;
     let mut tags = TagAllocator::new();
     let mut outbounds: Vec<Value> = Vec::new();
     let mut endpoints: Vec<Value> = Vec::new();
     let mut all_tags: Vec<String> = Vec::new();
+    let mut catalog = Vec::new();
+    let mut dedicated = HashSet::new();
+    let mut priority_groups = Vec::new();
+    let mut restricted_members = HashMap::new();
     let mut group_tags: Vec<String> = Vec::new();
     let mut group_outbounds: Vec<Value> = Vec::new();
 
@@ -289,10 +303,22 @@ pub fn build_config(input: &BuildInput) -> BuiltConfig {
             } else {
                 outbounds.push(ob);
             }
+            if !s.routing.is_empty() {
+                let mut candidate = crate::routing::Candidate::from_node(node, group.name);
+                if let Some(country) = countries.get(&tag) {
+                    candidate.country.clone_from(&country.code);
+                }
+                let reserved = s.routing.owner(&candidate.key).is_some();
+                catalog.push((candidate, tag.clone()));
+                if reserved {
+                    dedicated.insert(tag);
+                    continue;
+                }
+            }
             members.push(tag.clone());
             all_tags.push(tag);
         }
-        if multi {
+        if multi && !members.is_empty() {
             let gtag = tags.alloc(group.name);
             group_outbounds.push(json!({
                 "type": "selector",
@@ -401,7 +427,18 @@ pub fn build_config(input: &BuildInput) -> BuiltConfig {
             custom_rule_groups.push((g.id.clone(), gtag.clone()));
             custom_group_targets.insert(key, Some(gtag));
         } else {
-            custom_group_targets.insert(key, Some(g.target.clone()));
+            let restricted = g.own_group
+                && g.can_own_group()
+                && all_tags.is_empty()
+                && s.routing.pools.contains_key(&format!("custom:{}", g.id));
+            custom_group_targets.insert(
+                key,
+                Some(if restricted {
+                    "reject".to_owned()
+                } else {
+                    g.target.clone()
+                }),
+            );
         }
     }
 
@@ -410,23 +447,43 @@ pub fn build_config(input: &BuildInput) -> BuiltConfig {
     let mut provider_groups = Vec::new();
     let mut provider_rules = Vec::new();
     let mut proxy_dns_sets: Vec<String> = Vec::new();
-    if let Some(dir) = input.rule_set_dir {
-        for p in input.providers.iter().filter(|p| p.enabled) {
-            let Some(path) = provider_file(dir, p).filter(|f| f.is_file()) else {
+    {
+        for p in crate::rules::ordered_providers(input.providers) {
+            let mut tags_for_provider = Vec::new();
+            // Include the shipped list even before the first update, and retain
+            // any additional coverage supplied by the downloaded rule-set.
+            if p.is_ai() {
+                let tag = format!("{}-builtin", p.tag());
+                let local = json!({
+                    "type": "inline",
+                    "tag": tag,
+                    "rules": [{"domain_suffix": &*crate::routing::AI_DOMAINS}]
+                });
+                rule_sets.sets.insert(tag.clone(), local);
+                tags_for_provider.push(tag);
+            }
+            if let Some(path) = input
+                .rule_set_dir
+                .and_then(|dir| provider_file(dir, p))
+                .filter(|f| f.is_file())
+            {
+                let tag = p.tag();
+                let format = if p.stored == Some(RuleFormat::SingBoxBinary) {
+                    "binary"
+                } else {
+                    "source"
+                };
+                rule_sets.sets.insert(
+                    tag.clone(),
+                    json!({"type":"local","tag":tag,"format":format,"path":path.to_string_lossy()}),
+                );
+                tags_for_provider.push(tag);
+            }
+            if tags_for_provider.is_empty() {
                 continue;
-            };
-            let tag = p.tag();
-            let format = if p.stored == Some(RuleFormat::SingBoxBinary) {
-                "binary"
-            } else {
-                "source"
-            };
-            rule_sets.sets.insert(
-                tag.clone(),
-                json!({ "type": "local", "tag": tag, "format": format, "path": path.to_string_lossy() }),
-            );
+            }
             let mut rule = Map::new();
-            rule.insert("rule_set".into(), json!([tag]));
+            rule.insert("rule_set".into(), json!(tags_for_provider));
             if !apply_target(&mut rule, &p.target, &base_known) {
                 warnings.push(format!(
                     "rule-set {}: unknown target `{}`, using Proxy",
@@ -473,7 +530,15 @@ pub fn build_config(input: &BuildInput) -> BuiltConfig {
                 provider_groups.push((p.id.clone(), gtag));
             }
             if !is_direct_or_reject || (p.own_group && p.can_own_group()) {
-                proxy_dns_sets.push(tag);
+                proxy_dns_sets.extend(tags_for_provider);
+            }
+            if p.own_group
+                && p.can_own_group()
+                && all_tags.is_empty()
+                && s.routing.pools.contains_key(&format!("rule:{}", p.id))
+            {
+                rule.remove("outbound");
+                rule.insert("action".into(), json!("reject"));
             }
             provider_rules.push(Value::Object(rule));
         }
@@ -490,7 +555,146 @@ pub fn build_config(input: &BuildInput) -> BuiltConfig {
     );
     custom.extend(provider_rules);
 
-    let mut route = build_route(s, &mut rule_sets, custom);
+    // Dedicated nodes are physical outbounds. Protect every legacy entry
+    // point, including raw rule targets and selector indirection.
+    let mut blocked = dedicated.clone();
+    let mut restrict = |tag: &str, key: String| {
+        if let Some(pool) = s.routing.pools.get(&key) {
+            let members: Vec<_> = catalog
+                .iter()
+                .filter(|(n, t)| !dedicated.contains(t) && pool.accepts(n))
+                .map(|(_, t)| t.clone())
+                .collect();
+            if members.is_empty() {
+                blocked.insert(tag.to_owned());
+            }
+            restricted_members.insert(tag.to_owned(), members);
+        }
+    };
+    restrict(TAG_AUTO, "auto".into());
+    for (id, tag) in &custom_rule_groups {
+        restrict(tag, format!("custom:{id}"));
+    }
+    for (id, tag) in &provider_groups {
+        restrict(tag, format!("rule:{id}"));
+    }
+    if (!dedicated.is_empty() && all_tags.is_empty()) || blocked.contains(TAG_AUTO) {
+        blocked.insert(TAG_PROXY.into());
+        blocked.insert(TAG_AUTO.into());
+    }
+    // A restricted selector contains only eligible leaves, never nested groups
+    // that could select an arbitrary node or silently fall back to Direct.
+    head.retain_mut(|ob| {
+        if ob["type"] != "selector" {
+            return true;
+        }
+        let tag = ob["tag"].as_str().unwrap_or_default().to_owned();
+        if let Some(allowed) = restricted_members.get(&tag) {
+            if allowed.is_empty() {
+                return false;
+            }
+            ob["outbounds"] = json!(allowed);
+            ob["default"] = json!(allowed[0]);
+        } else if blocked.contains(TAG_AUTO) && tag == TAG_PROXY {
+            if let Some(list) = ob["outbounds"].as_array_mut() {
+                list.retain(|v| v != TAG_AUTO);
+            }
+            ob["default"] = ob["outbounds"][0].clone();
+        }
+        true
+    });
+    if restricted_members.contains_key(TAG_AUTO) {
+        for (_, tag) in custom_rule_groups.iter().chain(provider_groups.iter()) {
+            restricted_members
+                .entry(tag.clone())
+                .or_insert_with(|| all_tags.clone());
+        }
+    }
+    for entry in &mut custom {
+        if entry["outbound"]
+            .as_str()
+            .is_some_and(|t| blocked.contains(t))
+        {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.remove("outbound");
+            }
+            entry["action"] = json!("reject");
+        }
+    }
+    let mut priority = Vec::new();
+    for r in s.routing.rules.iter().filter(|r| r.enabled) {
+        let Ok(mut filter) = r.compile() else {
+            warnings.push(format!("invalid route {}", r.id));
+            continue;
+        };
+        use crate::routing::Output;
+        let target = match r.output {
+            Output::Proxy => {
+                (!blocked.contains(TAG_PROXY) && !all_tags.is_empty()).then(|| TAG_PROXY.to_owned())
+            }
+            Output::Group => {
+                let (groups, key) = if let Some(id) = r.pool_id.strip_prefix("rule:") {
+                    (&provider_groups, id)
+                } else {
+                    (&custom_rule_groups, r.pool_id.as_str())
+                };
+                groups
+                    .iter()
+                    .find(|(id, tag)| id == key && !blocked.contains(tag))
+                    .map(|(_, tag)| tag.clone())
+            }
+            Output::Fixed => catalog
+                .iter()
+                .find(|(n, _)| {
+                    n.key == r.fixed && s.routing.owner(&n.key).is_none_or(|o| o.id == r.id)
+                })
+                .map(|(_, tag)| tag.clone()),
+            Output::Auto => {
+                let candidates: Vec<_> = catalog
+                    .iter()
+                    .filter(|(n, _)| s.routing.eligible(r, n))
+                    .map(|(_, t)| t.clone())
+                    .collect();
+                if candidates.is_empty() {
+                    None
+                } else {
+                    let tag = tags.alloc(&format!(
+                        "Route · {}",
+                        r.label().chars().take(48).collect::<String>()
+                    ));
+                    head.push(json!({"type":"selector","tag":tag,"outbounds":candidates,"default":candidates[0],"interrupt_exist_connections":false}));
+                    restricted_members.insert(tag.clone(), candidates);
+                    priority_groups.push((r.id.clone(), tag.clone()));
+                    Some(tag)
+                }
+            }
+            Output::Direct => Some(TAG_DIRECT.to_owned()),
+            Output::Reject => None,
+        };
+        if let Some(t) = target {
+            filter["outbound"] = json!(t)
+        } else {
+            if r.output != Output::Reject {
+                warnings.push(format!("route {} has no eligible node", r.id));
+            }
+            filter["action"] = json!("reject");
+        }
+        priority.push(filter);
+    }
+    priority.extend(custom);
+    let mut route = build_route(s, &mut rule_sets, priority);
+    if blocked.contains(TAG_PROXY) {
+        // Do not accidentally expose unmatched traffic when the only node is reserved.
+        if let Some(rules) = route["rules"].as_array_mut() {
+            for item in rules.iter_mut().filter(|r| r["outbound"] == TAG_PROXY) {
+                item.as_object_mut().unwrap().remove("outbound");
+                item["action"] = json!("reject");
+            }
+            if !s.final_direct {
+                rules.push(json!({"action":"reject"}));
+            }
+        }
+    }
     if probe {
         // Ahead of the mode and private-IP rules, so each probe slot always reaches its chosen node.
         if let Some(rules) = route["rules"].as_array_mut() {
@@ -566,6 +770,8 @@ pub fn build_config(input: &BuildInput) -> BuiltConfig {
         rule_sets: wanted,
         missing_rule_sets: missing,
         provider_groups,
+        priority_groups,
+        restricted_members,
         custom_rule_groups,
     }
 }
