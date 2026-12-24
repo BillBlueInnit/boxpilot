@@ -47,12 +47,27 @@ jobs:
           platform: ${{ matrix.singbox }}
           ext: ${{ matrix.ext }}
 
-      - name: System proxy
-        if: runner.os != 'Linux'
+      - name: System proxy (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
         shell: bash
         run: ./target/release/examples/platform_live "$SING_BOX" "$RUNNER_TEMP/live-sysproxy" sysproxy
 
+      # SystemConfiguration can request interactive authorization on macOS.
+      # The hosted runner cannot answer a prompt. Limit elevation to this test.
+      - name: System proxy (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/live-sysproxy"
+          # Restore ownership of the private test directory for artifact collection.
+          trap 'if [ -d "$work" ]; then sudo -n chown -R "$(id -u):$(id -g)" "$work"; fi' EXIT
+          sudo -n ./target/release/examples/platform_live "$SING_BOX" "$work" sysproxy
+
       - name: System proxy (Linux, desktop settings read through GIO)
+        timeout-minutes: 5
         # A session bus with dconf stands in for the desktop session.
         if: runner.os == 'Linux' && (success() || failure())
         shell: bash
@@ -64,6 +79,7 @@ jobs:
             ./target/release/examples/platform_live "$SING_BOX" "$RUNNER_TEMP/live-sysproxy" sysproxy
 
       - name: TUN
+        timeout-minutes: 5
         if: success() || failure()
         shell: bash
         run: |
@@ -80,6 +96,7 @@ jobs:
           ./target/release/examples/platform_live "$core" "$RUNNER_TEMP/live-tun" tun
 
       - name: TUN with a setuid core (Linux without setcap)
+        timeout-minutes: 5
         # BoxPilot's fallback when libcap's setcap is not installed.
         if: runner.os == 'Linux' && (success() || failure())
         shell: bash
@@ -92,6 +109,7 @@ jobs:
           ./target/release/examples/platform_live "$core" "$RUNNER_TEMP/live-tun-suid" tun
 
       - name: TUN with the DNS server on the LAN (macOS)
+        timeout-minutes: 5
         # Home networks hand out the router as DNS. Its subnet route is more
         # specific than TUN's, so queries must still be made to reach the core.
         # An unused address on the runner's own subnet stands in for it.
@@ -113,6 +131,7 @@ jobs:
           exit $status
 
       - name: TUN with the DNS server on the LAN (Linux)
+        timeout-minutes: 5
         if: runner.os == 'Linux' && (success() || failure())
         shell: bash
         run: |
@@ -132,6 +151,7 @@ jobs:
           exit $status
 
       - name: TUN with the DNS server on the LAN (Windows)
+        timeout-minutes: 5
         if: runner.os == 'Windows' && (success() || failure())
         shell: pwsh
         run: |
