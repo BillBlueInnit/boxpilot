@@ -871,10 +871,10 @@ pub(super) static STRINGS: &[super::Entry] = &[
     (
         "set.reduce_motion_desc",
         [
-            "Turn off smooth scrolling, transitions and chart animations.",
-            "关闭平滑滚动、界面过渡和流量图动画。",
-            "關閉平滑捲動、介面轉場和流量圖動畫。",
-            "Отключить плавную прокрутку, переходы и анимацию графика.",
+            "Turn off smooth scrolling and transitions.",
+            "关闭平滑滚动和界面过渡。",
+            "關閉平滑捲動和介面轉場。",
+            "Отключить плавную прокрутку и переходы.",
         ],
     ),
     (
@@ -1054,6 +1054,24 @@ pub(super) static STRINGS: &[super::Entry] = &[
     (
         "set.transparency",
         ["Transparency", "透明度", "透明度", "Прозрачность"],
+    ),
+    (
+        "set.traffic_chart",
+        [
+            "Traffic chart on the dashboard",
+            "首页流量图",
+            "首頁流量圖",
+            "График трафика на главной",
+        ],
+    ),
+    (
+        "set.traffic_chart_desc",
+        [
+            "Show the last minute under the upload and download speeds.",
+            "在上传和下载速度下方显示最近一分钟的走势。",
+            "在上傳和下載速度下方顯示最近一分鐘的走勢。",
+            "Показывать последнюю минуту под скоростью отдачи и загрузки.",
+        ],
     ),
     ("set.tun", ["TUN", "TUN", "TUN", "TUN"]),
     (

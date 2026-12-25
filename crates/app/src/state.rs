@@ -51,38 +51,52 @@ impl Page {
     }
 }
 
+/// One sample per second: the dashboard shows the last minute.
 pub const TREND_SAMPLES: usize = 60;
-// One point scrolls out, four feed the left edge of the spline, and one
-// retains the previous frame's scale as the window advances.
-const TREND_HISTORY: usize = TREND_SAMPLES + 6;
 
+/// The last minute of the current connection.
 #[derive(Default)]
 pub struct TrafficTrend {
-    pub samples: std::collections::VecDeque<Traffic>,
-    pub updated: Option<std::time::Instant>,
+    samples: std::collections::VecDeque<Traffic>,
 }
 
 impl TrafficTrend {
     fn push(&mut self, sample: Traffic) {
-        if self.samples.len() == TREND_HISTORY {
+        if self.samples.len() == TREND_SAMPLES {
             self.samples.pop_front();
         }
         self.samples.push_back(sample);
-        self.updated = Some(std::time::Instant::now());
+    }
+
+    /// The core sends no closing sample when it goes down. Without this the
+    /// last speed would stay on screen while disconnected.
+    fn core_changed(&mut self, running: bool) {
+        if !running {
+            self.samples.clear();
+        }
+    }
+
+    pub fn latest(&self) -> Traffic {
+        self.at(0).unwrap_or_default()
+    }
+
+    /// The sample taken `age` seconds ago.
+    pub fn at(&self, age: usize) -> Option<Traffic> {
+        self.samples.iter().rev().nth(age).copied()
     }
 
     fn has_trace(&self) -> bool {
         self.samples.iter().any(|t| t.up != 0 || t.down != 0)
     }
 
-    pub fn peak(&self) -> u64 {
+    /// The highest upload and download speeds, which need not coincide.
+    pub fn peak(&self) -> Traffic {
         self.samples
             .iter()
-            .rev()
-            .take(TREND_SAMPLES)
-            .map(|s| s.up.max(s.down))
-            .max()
-            .unwrap_or(0)
+            .fold(Traffic::default(), |peak, s| Traffic {
+                up: peak.up.max(s.up),
+                down: peak.down.max(s.down),
+            })
     }
 }
 
@@ -90,7 +104,6 @@ pub struct AppState {
     pub engine: Arc<Engine>,
     pub desktop: Arc<Desktop>,
     pub page: Page,
-    pub traffic: Traffic,
     pub trend: TrafficTrend,
     pub sidebar_counts: (usize, usize),
     pub session_up: u64,
@@ -145,7 +158,6 @@ impl AppState {
             engine,
             desktop,
             page: Page::Dashboard,
-            traffic: Traffic::default(),
             trend: TrafficTrend::default(),
             session_up: 0,
             session_down: 0,
@@ -252,12 +264,12 @@ impl AppState {
             refresh_shell |= counts != self.sidebar_counts;
             self.sidebar_counts = counts;
         }
+        let core_changed = events.iter().any(|e| matches!(e, Event::Status));
         let mut notices = Vec::new();
         let mut tray_dirty = false;
         for e in events {
             match e {
                 Event::Traffic(t) => {
-                    self.traffic = t;
                     self.trend.push(t);
                     self.session_up += t.up;
                     self.session_down += t.down;
@@ -267,6 +279,9 @@ impl AppState {
                 Event::Settings | Event::Status => tray_dirty = true,
                 _ => {}
             }
+        }
+        if core_changed {
+            self.trend.core_changed(self.engine.status().is_running());
         }
         if tray_dirty {
             self.sync_tray();
@@ -407,22 +422,39 @@ mod tests {
     }
 
     #[test]
-    fn traffic_plot_keeps_history_out_of_the_visible_peak() {
+    fn trend_keeps_one_minute_and_peaks_per_direction() {
         let mut trend = TrafficTrend::default();
-        for rate in 0..=100 {
+        // A burst that has already scrolled out must not hold the peak up.
+        trend.push(Traffic {
+            up: 9000,
+            down: 9000,
+        });
+        for rate in 1..=TREND_SAMPLES as u64 {
             trend.push(Traffic {
-                up: rate,
+                up: 100 - rate,
                 down: rate * 2,
             });
         }
-        assert_eq!(trend.samples.len(), TREND_HISTORY);
-        assert_eq!(
-            trend.samples.front().unwrap().up,
-            101 - TREND_HISTORY as u64
-        );
-        assert_eq!(trend.samples.back().unwrap().down, 200);
-        trend.samples.front_mut().unwrap().up = 9000;
-        assert_eq!(trend.peak(), 200);
+        assert_eq!(trend.samples.len(), TREND_SAMPLES);
+        assert_eq!((trend.latest().up, trend.latest().down), (40, 120));
+        assert_eq!((trend.peak().up, trend.peak().down), (99, 120));
+        assert_eq!(trend.at(TREND_SAMPLES - 1).unwrap().down, 2);
+        assert!(trend.at(TREND_SAMPLES).is_none());
+    }
+
+    #[test]
+    fn disconnecting_mid_transfer_clears_the_last_speed() {
+        let mut trend = TrafficTrend::default();
+        trend.push(Traffic {
+            up: 1024,
+            down: 4 << 20,
+        });
+        trend.core_changed(true);
+        assert_eq!(trend.latest().down, 4 << 20);
+        trend.core_changed(false);
+        assert_eq!((trend.latest().up, trend.latest().down), (0, 0));
+        assert_eq!(trend.peak().down, 0);
+        assert!(!trend.has_trace());
     }
 
     #[test]
@@ -448,7 +480,7 @@ mod tests {
             up: 0,
             down: 80_000,
         });
-        for _ in 0..TREND_HISTORY {
+        for _ in 0..TREND_SAMPLES {
             assert!(refresh(&trend));
             trend.push(zero);
         }

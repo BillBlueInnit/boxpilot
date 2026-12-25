@@ -1,4 +1,5 @@
 use boxpilot_core::CoreFailure;
+use boxpilot_core::clash_api::Traffic;
 use boxpilot_core::model::ProxyMode;
 use boxpilot_core::{CoreDownloadState, CoreStatus};
 use gpui_kit::AnimationExt as _;
@@ -9,50 +10,122 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, ElementId, Entity, FontWeight, Hsla, SharedString, SpringAnimation, Subscription,
-    Window, div, relative,
+    AnyElement, App, Context, ElementId, Entity, FontWeight, Hsla, SharedString, SpringAnimation,
+    Subscription, Window, div, relative,
 };
 
 use super::anim;
 use super::layout::dp;
 use super::widgets::*;
-use crate::state::{AppState, Page};
+use crate::state::{AppState, Page, TREND_SAMPLES};
 use crate::t;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Direction {
+    Down,
+    Up,
+}
+
+impl Direction {
+    fn of(self, traffic: Traffic) -> u64 {
+        match self {
+            Self::Down => traffic.down,
+            Self::Up => traffic.up,
+        }
+    }
+}
 
 pub struct DashboardPage {
     state: Entity<AppState>,
-    plot: TrafficPlot,
+    /// The bar under the pointer, counted in seconds from now.
+    hovered: Option<(Direction, usize)>,
     _sub: Subscription,
 }
 
 impl DashboardPage {
-    pub(super) fn new(plot: TrafficPlot, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         let _sub = cx.subscribe(&state, |_, _, changed: &Page, cx| {
             if *changed == Page::Dashboard {
                 cx.notify();
             }
         });
-        Self { state, plot, _sub }
-    }
-
-    fn current_node(&self, cx: &App) -> Option<String> {
-        let groups = self.state.read(cx).engine.groups();
-        let proxy = groups.iter().find(|g| g.name == "Proxy")?;
-        let mut label = outbound_label(&proxy.now);
-        if let Some(inner) = groups.iter().find(|g| g.name == proxy.now)
-            && !inner.now.is_empty()
-        {
-            label = format!(
-                "{} → {}",
-                outbound_label(&inner.name),
-                outbound_label(&inner.now)
-            );
+        Self {
+            state,
+            hovered: None,
+            _sub,
         }
-        Some(label)
     }
 
-    fn hero(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The node traffic actually leaves through and the groups on the way
+    /// there, followed from Proxy.
+    fn exit(&self, cx: &App) -> Option<(Vec<String>, String)> {
+        let groups = self.state.read(cx).engine.groups();
+        let mut now = groups.iter().find(|g| g.name == "Proxy")?.now.clone();
+        let mut path = Vec::new();
+        while let Some(g) = groups.iter().find(|g| g.name == now && !g.now.is_empty()) {
+            if path.len() > 4 {
+                break;
+            }
+            path.push(outbound_label(&g.name));
+            now = g.now.clone();
+        }
+        (!now.is_empty()).then_some((path, now))
+    }
+
+    /// The quick tests of the Proxies page for the node in use.
+    fn node_tests(&self, node: &str, cx: &App) -> impl IntoElement + use<> {
+        let engine = self.state.read(cx).engine.clone();
+        let latency = match engine.delay(node) {
+            _ if engine.is_testing(node) => Metric::Testing,
+            None => Metric::Untested,
+            Some(None) => Metric::Failed,
+            Some(Some(d)) => Metric::Ms(d),
+        };
+        let real = match engine.real_delay(node) {
+            _ if engine.is_real_testing(node) || engine.is_speed_testing(node) => Metric::Testing,
+            None => Metric::Untested,
+            Some(None) => Metric::Failed,
+            Some(Some(d)) => Metric::Ms(d),
+        };
+        let speed = match engine.speed(node) {
+            _ if engine.is_speed_testing(node) => Metric::Testing,
+            None => Metric::Untested,
+            Some(r) => r.bytes_per_sec.map_or(Metric::Failed, Metric::Speed),
+        };
+        let (e1, e2, e3) = (engine.clone(), engine.clone(), engine);
+        let (n1, n2, n3) = (node.to_string(), node.to_string(), node.to_string());
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .child(metric_chip(
+                "dash-lat".into(),
+                Lucide::Zap,
+                latency,
+                t!("tip.chip_latency"),
+                cx,
+                move |_, _| e1.test_delays(vec![n1.clone()]),
+            ))
+            .child(metric_chip(
+                "dash-real".into(),
+                Lucide::Activity,
+                real,
+                t!("tip.chip_real"),
+                cx,
+                move |_, _| e2.test_real_latency(vec![n2.clone()]),
+            ))
+            .child(metric_chip(
+                "dash-spd".into(),
+                Lucide::Gauge,
+                speed,
+                t!("tip.speed_one"),
+                cx,
+                move |_, _| e3.speed_test(vec![n3.clone()]),
+            ))
+    }
+
+    fn hero(&self, fit: Fit, cx: &mut Context<Self>) -> impl IntoElement {
         let engine = self.state.read(cx).engine.clone();
         let status = engine.status();
         let installed = engine.core_installed();
@@ -67,9 +140,14 @@ impl DashboardPage {
             CoreStatus::Stopped => (t.muted_foreground, t!("status.disconnected")),
         };
         let mode = mode_label(settings.mode);
+        let exit = status.is_running().then(|| self.exit(cx)).flatten();
         let detail = match &status {
             CoreStatus::Running => {
-                let node = self.current_node(cx).unwrap_or_default();
+                let node = exit.as_ref().map_or_else(String::new, |(path, node)| {
+                    let mut steps = path.clone();
+                    steps.push(outbound_label(node));
+                    steps.join(" → ")
+                });
                 let via = if settings.tun_enabled {
                     "TUN".to_string()
                 } else if settings.system_proxy {
@@ -77,7 +155,10 @@ impl DashboardPage {
                 } else {
                     format!("127.0.0.1:{}", settings.mixed_port)
                 };
+                // The core reports its groups a moment after it is running.
                 t!("dash.detail_running", mode, node, via)
+                    .trim_start_matches(" · ")
+                    .to_string()
             }
             _ if !installed => t!("dash.core_missing").to_string(),
             _ if nodes == 0 => t!("dash.no_nodes").to_string(),
@@ -96,7 +177,6 @@ impl DashboardPage {
             let engine = engine.clone();
             btn("hero-download")
                 .primary()
-                .large()
                 .icon(extra_icon(Lucide::Download))
                 .label(if downloading {
                     t!("btn.downloading")
@@ -110,7 +190,6 @@ impl DashboardPage {
             let state = self.state.clone();
             btn("hero-add")
                 .primary()
-                .large()
                 .icon(IconName::Plus)
                 .label(t!("btn.add_subscription"))
                 .on_click(move |_, _, cx| {
@@ -122,7 +201,6 @@ impl DashboardPage {
             let engine_restart = engine.clone();
             let engine = engine.clone();
             let mut b = btn("hero-toggle")
-                .large()
                 .icon(extra_icon(Lucide::Power))
                 .label(if running {
                     t!("btn.disconnect")
@@ -144,8 +222,7 @@ impl DashboardPage {
                 h_flex()
                     .gap_2()
                     .child(hinted_button("hero-restart", t!("tip.restart_core"), |b| {
-                        b.large()
-                            .secondary()
+                        b.secondary()
                             .icon(IconName::RefreshCw)
                             .disabled(status.is_busy())
                             .on_click(move |_, _, _| engine_restart.restart())
@@ -159,7 +236,7 @@ impl DashboardPage {
 
         // The ring's colour eases between states on a critically damped spring.
         let ring = div()
-            .size(dp(52.))
+            .size(dp(if fit.compact { 40. } else { 48. }))
             .flex_none()
             .rounded_full()
             .flex()
@@ -174,7 +251,7 @@ impl DashboardPage {
                         .text_color(color.opacity(0.4 + 0.6 * p))
                 },
             )
-            .child(extra_icon(Lucide::ShieldCheck).size(dp(26.)));
+            .child(extra_icon(Lucide::ShieldCheck).size(dp(if fit.compact { 21. } else { 24. })));
         // Re-mount the ring when the status colour changes so the spring replays.
         let ring = div()
             .id(ElementId::from(SharedString::from(format!(
@@ -183,9 +260,18 @@ impl DashboardPage {
             ))))
             .child(ring);
 
-        let mut c = card(cx).child(
+        let country = exit
+            .as_ref()
+            .and_then(|(_, node)| engine.country(node))
+            .map(|c| country_badge(&c, "dash-cc".into(), cx));
+        let tests = exit
+            .as_ref()
+            .filter(|(_, node)| node != "direct")
+            .map(|(_, node)| self.node_tests(node, cx));
+        let state = self.state.clone();
+        let mut c = fit.card(cx).child(
             h_flex()
-                .gap_4()
+                .gap(fit.gap())
                 .items_center()
                 .flex_wrap()
                 .child(ring)
@@ -193,23 +279,48 @@ impl DashboardPage {
                     v_flex()
                         .flex_1()
                         .min_w(dp(200.))
-                        .gap_1()
                         .child(
                             div()
-                                .text_lg()
+                                .when(!fit.compact, |d| d.text_lg())
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .line_height(relative(1.4))
                                 .child(title),
                         )
                         .child(
-                            div()
-                                .text_sm()
-                                .text_color(t.muted_foreground)
-                                .line_height(gpui_kit::relative(1.4))
-                                .truncate()
-                                .child(detail),
+                            h_flex()
+                                .min_w_0()
+                                .gap_1p5()
+                                .items_center()
+                                .children(country)
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .text_color(t.muted_foreground)
+                                        .line_height(relative(1.4))
+                                        .truncate()
+                                        .child(detail),
+                                ),
                         ),
                 )
-                .child(div().flex_none().child(action)),
+                .children(tests)
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_2()
+                        .items_center()
+                        .when(exit.is_some(), |d| {
+                            d.child(
+                                btn("dash-change-node")
+                                    .ghost()
+                                    .label(t!("btn.change_node"))
+                                    .on_click(move |_, _, cx| {
+                                        state.update(cx, |s, cx| s.set_page(Page::Proxies, cx))
+                                    }),
+                            )
+                        })
+                        .child(action),
+                ),
         );
         if let CoreStatus::Failed(msg) = &status {
             let needs_admin = matches!(msg, CoreFailure::TunPermission);
@@ -256,25 +367,26 @@ impl DashboardPage {
         c
     }
 
-    fn stat(
+    /// One line with the reading and, below it, a graphic or a detail.
+    fn tile(
         icon: impl Into<gpui_kit::component::Icon>,
-        label: &str,
-        value: String,
-        sub: String,
         color: Hsla,
+        label: String,
+        note: Option<String>,
+        value: String,
+        foot: AnyElement,
+        fit: Fit,
         cx: &App,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let t = cx.theme();
-        card(cx)
+        fit.card(cx)
             .flex_1()
-            .min_w(dp(180.))
+            .min_w(dp(210.))
             .gap_2()
             .child(
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .text_sm()
-                    .text_color(t.muted_foreground)
                     .child(
                         div()
                             .flex_none()
@@ -283,77 +395,225 @@ impl DashboardPage {
                     )
                     .child(
                         div()
-                            .min_w_0()
-                            .line_height(gpui_kit::relative(1.4))
-                            .truncate()
-                            .child(label.to_string()),
-                    ),
-            )
-            .child(
-                div()
-                    .text_2xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(gpui_kit::relative(1.4))
-                    .truncate()
-                    .child(value),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(t.muted_foreground)
-                    .line_height(gpui_kit::relative(1.4))
-                    .truncate()
-                    .child(sub),
-            )
-    }
-
-    fn chart(&self, cx: &App) -> impl IntoElement {
-        let peak = self.state.read(cx).trend.peak();
-        let (down, up) = (cx.theme().chart_1, cx.theme().chart_2);
-        let t = cx.theme();
-        card(cx)
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(section_title(t!("chart.traffic"), cx))
-                    .child(
-                        h_flex()
-                            .gap_4()
-                            .items_center()
-                            .text_xs()
+                            .flex_none()
+                            .text_sm()
                             .text_color(t.muted_foreground)
-                            .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .items_center()
-                                    .child(dot(down))
-                                    .child(t!("stat.download")),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .items_center()
-                                    .child(dot(up))
-                                    .child(t!("stat.upload")),
-                            )
-                            .child(t!("chart.peak", fmt_speed(peak))),
+                            .line_height(relative(1.4))
+                            .child(label),
+                    )
+                    .when_some(note, |d, note| d.child(Self::fine_print(note, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xl()
+                            .text_right()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(relative(1.4))
+                            .truncate()
+                            .child(value),
                     ),
             )
-            .child(
-                div()
-                    .w_full()
-                    .h(dp(120.))
-                    .overflow_hidden()
-                    .border_b_1()
-                    .border_color(hairline(cx))
-                    .child(self.plot.slot(&self.state.read(cx).trend)),
-            )
+            .child(foot)
+            .into_any_element()
     }
 
-    fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn fine_print(text: String, cx: &App) -> gpui_kit::Div {
+        div()
+            .min_w_0()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .line_height(relative(1.4))
+            .truncate()
+            .child(text)
+    }
+
+    /// The current speed over its last minute, or the speed and its peak when
+    /// the chart is turned off. Pointing at a bar reads that second instead.
+    fn speed_tile(
+        &self,
+        direction: Direction,
+        chart: bool,
+        fit: Fit,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let trend = &self.state.read(cx).trend;
+        let hovered = self
+            .hovered
+            .filter(|(d, _)| chart && *d == direction)
+            .and_then(|(_, age)| Some((age, trend.at(age)?)));
+        let (seconds, sample) = hovered.unwrap_or((0, trend.latest()));
+        let highest = direction.of(trend.peak());
+        let peak = t!("chart.peak", fmt_speed(highest));
+        let t = cx.theme();
+        let (icon, color, name) = match direction {
+            Direction::Down => (IconName::ArrowDown, t.chart_1, t!("stat.download")),
+            Direction::Up => (IconName::ArrowUp, t.chart_2, t!("stat.upload")),
+        };
+        let label = if seconds == 0 {
+            name.to_string()
+        } else {
+            t!("time.ago", fmt_span(seconds as i64))
+        };
+        let (note, foot) = if chart {
+            let bars = self.bars(direction, hovered.map(|(age, _)| age), color, fit, cx);
+            (
+                (highest > 0 && note_fits(name, fit.content)).then_some(peak),
+                bars.into_any_element(),
+            )
+        } else {
+            (None, Self::fine_print(peak, cx).into_any_element())
+        };
+        let value = fmt_speed(direction.of(sample));
+        Self::tile(icon, color, label, note, value, foot, fit, cx)
+    }
+
+    /// The total since BoxPilot started and how it splits by direction.
+    fn session_tile(&self, chart: bool, fit: Fit, cx: &App) -> AnyElement {
+        let st = self.state.read(cx);
+        let (down, up) = (st.session_down, st.session_up);
+        let t = cx.theme();
+        let (down_text, up_text) = (
+            format!("↓ {}", fmt_bytes(down)),
+            format!("↑ {}", fmt_bytes(up)),
+        );
+        let foot = if chart {
+            let part = |share: f32, color: Hsla| {
+                div()
+                    .h_full()
+                    .flex_basis(relative(share))
+                    .flex_shrink_1()
+                    .rounded_full()
+                    .bg(color)
+            };
+            let total = down + up;
+            v_flex()
+                .h(dp(fit.bars()))
+                .justify_end()
+                .gap(dp(5.))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .gap_2()
+                        .child(Self::fine_print(down_text, cx))
+                        .child(Self::fine_print(up_text, cx)),
+                )
+                .child(h_flex().h(dp(4.)).gap(dp(2.)).map(|d| {
+                    if total == 0 {
+                        d.child(part(1., t.muted_foreground.opacity(0.22)))
+                    } else {
+                        // Both ends stay visible, however lopsided the split.
+                        let share = (down as f32 / total as f32).clamp(0.02, 0.98);
+                        d.child(part(share, t.chart_1))
+                            .child(part(1. - share, t.chart_2))
+                    }
+                }))
+                .into_any_element()
+        } else {
+            Self::fine_print(format!("{down_text}  {up_text}"), cx).into_any_element()
+        };
+        Self::tile(
+            extra_icon(Lucide::ArrowDownUp),
+            t.muted_foreground,
+            t!("stat.session").to_string(),
+            None,
+            fmt_bytes(down + up),
+            foot,
+            fit,
+            cx,
+        )
+    }
+
+    /// One bar per second, the newest on the right. It redraws with the
+    /// figures, once per sample, and needs no frames of its own.
+    fn bars(
+        &self,
+        direction: Direction,
+        hovered: Option<usize>,
+        color: Hsla,
+        fit: Fit,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let trend = &self.state.read(cx).trend;
+        let ceiling = bar_ceiling(direction.of(trend.peak()));
+        let speeds: Vec<Option<u64>> = (0..TREND_SAMPLES)
+            .map(|age| trend.at(age).map(|s| direction.of(s)))
+            .collect();
+        let known = speeds.iter().flatten().count();
+        let idle = cx.theme().muted_foreground.opacity(0.22);
+        let page = cx.entity();
+        gpui_kit::canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                // Whole device pixels keep every bar and gap crisp at any scale.
+                let scale = window.scale_factor();
+                let snap = |v: gpui_kit::Pixels| (v.as_f32() * scale).round();
+                let (left, floor) = (snap(bounds.left()), snap(bounds.bottom()));
+                let (width, height) = (snap(bounds.size.width), snap(bounds.size.height));
+                let gap = snap(dp(1.)).max(1.);
+                let stub = snap(dp(2.)).max(1.);
+                let radius = dp(1.);
+                for (age, speed) in speeds.iter().enumerate() {
+                    let (start, end) = bar_span(TREND_SAMPLES - 1 - age, width, gap);
+                    let speed = speed.unwrap_or(0);
+                    let tall = (speed as f32 / ceiling as f32 * height).round().max(stub);
+                    let fill = if hovered == Some(age) {
+                        color
+                    } else if speed == 0 {
+                        idle
+                    } else if age == 0 && hovered.is_none() {
+                        color
+                    } else {
+                        color.opacity(0.7)
+                    };
+                    let px = |v: f32| gpui_kit::px(v / scale);
+                    window.paint_quad(
+                        gpui_kit::fill(
+                            gpui_kit::Bounds::new(
+                                gpui_kit::point(px(left + start), px(floor - tall)),
+                                gpui_kit::size(px(end - start), px(tall)),
+                            ),
+                            fill,
+                        )
+                        .corner_radii(gpui_kit::Corners {
+                            top_left: radius,
+                            top_right: radius,
+                            ..Default::default()
+                        }),
+                    );
+                }
+
+                let point_at = move |age: Option<usize>, cx: &mut App| {
+                    page.update(cx, |page, cx| {
+                        let next = match age {
+                            Some(age) => Some((direction, age)),
+                            // Leaving one chart must not clear the other.
+                            None => page.hovered.filter(|(d, _)| *d != direction),
+                        };
+                        if page.hovered != next {
+                            page.hovered = next;
+                            cx.notify();
+                        }
+                    })
+                };
+                let leave = point_at.clone();
+                window.on_mouse_event(move |e: &gpui_kit::MouseMoveEvent, phase, window, cx| {
+                    if phase == gpui_kit::DispatchPhase::Bubble {
+                        let x = (e.position.x - bounds.left()) / bounds.size.width;
+                        let age = hitbox.is_hovered(window).then(|| bar_age(x));
+                        point_at(age.filter(|age| *age < known), cx);
+                    }
+                });
+                window.on_mouse_event(move |_: &gpui_kit::MouseExitEvent, _, _, cx| {
+                    leave(None, cx);
+                });
+            },
+        )
+        .w_full()
+        .h(dp(fit.bars()))
+    }
+
+    fn controls(&self, fit: Fit, cx: &mut Context<Self>) -> impl IntoElement {
         let engine = self.state.read(cx).engine.clone();
         let s = engine.settings();
         let tun_ok = engine.tun_permitted();
@@ -385,21 +645,98 @@ impl DashboardPage {
         } else {
             None
         };
-        card(cx)
+        let modes = [
+            (t!("mode.rule"), ProxyMode::Rule),
+            (t!("mode.global"), ProxyMode::Global),
+            (t!("mode.direct"), ProxyMode::Direct),
+        ];
+        let rows = v_flex()
             .flex_1()
-            .min_w(dp(340.))
+            .justify_between()
+            .child(line_row(
+                "quick-mode",
+                // Wide translations need the whole row for the three modes.
+                if text_width(t!("quick.mode")) + 12. + segmented_width(&modes.map(|(l, _)| l))
+                    <= (fit.content - 16.) / 2. - 34.
+                {
+                    t!("quick.mode")
+                } else {
+                    ""
+                },
+                t!("quick.mode_desc"),
+                segmented("mode", &modes, s.mode, move |m, _, _| e1.set_mode(m), cx),
+            ))
+            .when(engine.is_isolated(), |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .line_height(relative(1.4))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("route.isolated", s.mixed_port)),
+                )
+            })
+            .when(!engine.is_isolated(), |d| {
+                d.child(quick_row(
+                    fit,
+                    "quick-sysproxy",
+                    t!("quick.sysproxy"),
+                    t!("quick.sysproxy_desc"),
+                    Toggle::new("sysproxy")
+                        .checked(s.system_proxy)
+                        .on_change(move |v, _, _| {
+                            let v = *v;
+                            e2.update_settings(|s| s.system_proxy = v)
+                        }),
+                    cx,
+                ))
+                .child(quick_row(
+                    fit,
+                    "quick-tun",
+                    t!("quick.tun"),
+                    if tun_ok {
+                        t!("quick.tun_desc")
+                    } else if cfg!(windows) {
+                        t!("quick.tun_desc_admin")
+                    } else {
+                        t!("quick.tun_desc_grant")
+                    },
+                    Toggle::new("tun")
+                        .checked(s.tun_enabled)
+                        .on_change(|v, _, cx| super::toggle_tun(*v, cx)),
+                    cx,
+                ))
+                .child(quick_row(
+                    fit,
+                    "quick-lan",
+                    t!("quick.lan"),
+                    t!("quick.lan_desc"),
+                    Toggle::new("lan")
+                        .checked(s.allow_lan)
+                        .on_change(move |v, _, _| {
+                            let v = *v;
+                            e3.update_settings(|s| s.allow_lan = v)
+                        }),
+                    cx,
+                ))
+            });
+        fit.card(cx)
+            .flex_1()
+            .min_w(dp(320.))
             .gap_1()
             .child(
                 h_flex()
+                    .h(dp(24.))
                     .justify_between()
                     .items_center()
                     .gap_2()
-                    .child(section_title(t!("quick.title"), cx))
+                    .child(section_title(t!("quick.title"), cx).flex_none())
                     .when_some(rule_summary, |d, summary| {
                         d.child(
                             btn("dash-goto-rules")
                                 .ghost()
                                 .xsmall()
+                                // The label, not its hover area, lines up with the card.
+                                .mr(dp(-4.))
                                 .label(t!("dash.manage_rules", summary))
                                 .on_click(move |_, _, cx| {
                                     state_rules.update(cx, |s, cx| s.set_page(Page::Rules, cx))
@@ -407,232 +744,75 @@ impl DashboardPage {
                         )
                     }),
             )
-            .child(setting_row(
-                t!("quick.mode"),
-                Some(t!("quick.mode_desc")),
-                segmented(
-                    "mode",
-                    &[
-                        (t!("mode.rule"), ProxyMode::Rule),
-                        (t!("mode.global"), ProxyMode::Global),
-                        (t!("mode.direct"), ProxyMode::Direct),
-                    ],
-                    s.mode,
-                    move |m, _, _| e1.set_mode(m),
-                    cx,
-                ),
-                cx,
-            ))
-            .when(engine.is_isolated(), |d| {
-                d.child(divider(cx)).child(
-                    div()
-                        .py_2()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t!("route.isolated", s.mixed_port)),
-                )
-            })
-            .when(!engine.is_isolated(), |d| {
-                d.child(divider(cx))
-                    .child(setting_row(
-                        t!("quick.sysproxy"),
-                        Some(t!("quick.sysproxy_desc")),
-                        Toggle::new("sysproxy").checked(s.system_proxy).on_change(
-                            move |v, _, _| {
-                                let v = *v;
-                                e2.update_settings(|s| s.system_proxy = v)
-                            },
-                        ),
-                        cx,
-                    ))
-                    .child(divider(cx))
-                    .child(setting_row(
-                        t!("quick.tun"),
-                        Some(if tun_ok {
-                            t!("quick.tun_desc")
-                        } else if cfg!(windows) {
-                            t!("quick.tun_desc_admin")
-                        } else {
-                            t!("quick.tun_desc_grant")
-                        }),
-                        Toggle::new("tun")
-                            .checked(s.tun_enabled)
-                            .on_change(|v, _, cx| super::toggle_tun(*v, cx)),
-                        cx,
-                    ))
-                    .child(divider(cx))
-                    .child(setting_row(
-                        t!("quick.lan"),
-                        Some(t!("quick.lan_desc")),
-                        Toggle::new("lan")
-                            .checked(s.allow_lan)
-                            .on_change(move |v, _, _| {
-                                let v = *v;
-                                e3.update_settings(|s| s.allow_lan = v)
-                            }),
-                        cx,
-                    ))
-            })
+            .child(rows)
     }
 
-    /// The node traffic actually leaves through, followed from Proxy through
-    /// any groups, with the same quick tests as the Proxies page.
-    fn now_using(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let engine = self.state.read(cx).engine.clone();
-        let t = cx.theme();
-        let groups = engine.groups();
-        let mut path: Vec<String> = Vec::new();
-        let mut now = groups
-            .iter()
-            .find(|g| g.name == "Proxy")
-            .map(|g| g.now.clone())
-            .unwrap_or_default();
-        while let Some(g) = groups.iter().find(|g| g.name == now && !g.now.is_empty()) {
-            if path.len() > 4 {
-                break;
-            }
-            path.push(outbound_label(&g.name));
-            now = g.now.clone();
-        }
-        let protocol = groups
-            .iter()
-            .flat_map(|g| g.members.iter())
-            .find(|m| m.name == now)
-            .map(|m| m.protocol.to_uppercase())
-            .unwrap_or_default();
-        let state = self.state.clone();
-        let header = h_flex()
-            .justify_between()
-            .items_center()
-            .gap_2()
-            .child(section_title(t!("dash.now_using"), cx))
-            .child(
-                btn("dash-change-node")
-                    .small()
-                    .ghost()
-                    .icon(extra_icon(Lucide::Earth))
-                    .label(t!("btn.change_node"))
-                    .on_click(move |_, _, cx| {
-                        state.update(cx, |s, cx| s.set_page(Page::Proxies, cx))
-                    }),
-            );
-        let card = card(cx).gap_2().child(header);
-        if !engine.status().is_running() || now.is_empty() {
-            return card.child(
-                div()
-                    .text_sm()
-                    .text_color(t.muted_foreground)
-                    .child(t!("status.disconnected")),
-            );
-        }
-        let latency = match engine.delay(&now) {
-            _ if engine.is_testing(&now) => Metric::Testing,
-            None => Metric::Untested,
-            Some(None) => Metric::Failed,
-            Some(Some(d)) => Metric::Ms(d),
-        };
-        let real = match engine.real_delay(&now) {
-            _ if engine.is_real_testing(&now) || engine.is_speed_testing(&now) => Metric::Testing,
-            None => Metric::Untested,
-            Some(None) => Metric::Failed,
-            Some(Some(d)) => Metric::Ms(d),
-        };
-        let speed = match engine.speed(&now) {
-            _ if engine.is_speed_testing(&now) => Metric::Testing,
-            None => Metric::Untested,
-            Some(r) => r.bytes_per_sec.map_or(Metric::Failed, Metric::Speed),
-        };
-        let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
-        let (n1, n2, n3) = (now.clone(), now.clone(), now.clone());
-        let route = if protocol.is_empty() {
-            path.join(" → ")
-        } else {
-            format!("{} · {protocol}", path.join(" → "))
-        };
-        card.child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                .min_w_0()
-                .when_some(engine.country(&now), |d, c| {
-                    d.child(country_badge(&c, "dash-cc".into(), cx))
-                })
-                .child(
-                    div()
-                        .min_w_0()
-                        .line_height(gpui_kit::relative(1.4))
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(outbound_label(&now)),
-                ),
-        )
-        .when(!route.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_xs()
-                    .text_color(t.muted_foreground)
-                    .line_height(gpui_kit::relative(1.4))
-                    .truncate()
-                    .child(route),
-            )
-        })
-        .when(now != "direct", |d| {
-            d.child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(metric_chip(
-                        "dash-lat".into(),
-                        Lucide::Zap,
-                        latency,
-                        t!("tip.chip_latency"),
-                        cx,
-                        move |_, _| e1.test_delays(vec![n1.clone()]),
-                    ))
-                    .child(metric_chip(
-                        "dash-real".into(),
-                        Lucide::Activity,
-                        real,
-                        t!("tip.chip_real"),
-                        cx,
-                        move |_, _| e2.test_real_latency(vec![n2.clone()]),
-                    ))
-                    .child(metric_chip(
-                        "dash-spd".into(),
-                        Lucide::Gauge,
-                        speed,
-                        t!("tip.speed_one"),
-                        cx,
-                        move |_, _| e3.speed_test(vec![n3.clone()]),
-                    )),
-            )
-        })
-    }
-
-    fn subscriptions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn subscriptions(&self, fit: Fit, cx: &mut Context<Self>) -> impl IntoElement {
         let engine = self.state.read(cx).engine.clone();
         let subs = engine.subscriptions();
         let t = cx.theme();
         let updating = engine.any_updating();
         let e = engine.clone();
         let state = self.state.clone();
-        card(cx)
+        let rows = fit.subscriptions();
+        fit.card(cx)
             .flex_1()
+            .min_w(dp(320.))
             .child(
                 h_flex()
+                    .h(dp(24.))
                     .justify_between()
                     .items_center()
                     .gap_2()
-                    .child(section_title(t!("nav.subscriptions"), cx))
                     .child(
-                        btn("dash-update-all")
-                            .small()
-                            .ghost()
-                            .icon(IconName::RefreshCw)
-                            .label(t!("btn.update_all"))
-                            .loading(updating)
-                            .disabled(subs.is_empty())
-                            .on_click(move |_, _, _| e.update_all()),
+                        h_flex()
+                            .min_w_0()
+                            .gap_2()
+                            .items_center()
+                            .child(section_title(t!("nav.subscriptions"), cx).flex_none())
+                            .when(!subs.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(t.muted_foreground)
+                                        .line_height(relative(1.4))
+                                        .truncate()
+                                        .child(t!("meta.nodes", engine.total_nodes())),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .mr(dp(-5.))
+                            .gap_1()
+                            .items_center()
+                            .when(subs.len() > rows, |d| {
+                                d.child(
+                                    btn("dash-more")
+                                        .small()
+                                        .ghost()
+                                        .label(t!("btn.view_all", subs.len()))
+                                        .on_click(move |_, _, cx| {
+                                            state.update(cx, |s, cx| {
+                                                s.set_page(Page::Subscriptions, cx)
+                                            })
+                                        }),
+                                )
+                            })
+                            .child(hinted_button(
+                                "dash-update-all",
+                                t!("btn.update_all"),
+                                |b| {
+                                    b.small()
+                                        .ghost()
+                                        .icon(IconName::RefreshCw)
+                                        .loading(updating)
+                                        .disabled(subs.is_empty())
+                                        .on_click(move |_, _, _| e.update_all())
+                                },
+                            )),
                     ),
             )
             .when(subs.is_empty(), |d| {
@@ -643,7 +823,7 @@ impl DashboardPage {
                         .child(t!("subs.none_yet")),
                 )
             })
-            .children(subs.iter().take(5).enumerate().map(|(i, sub)| {
+            .children(subs.iter().take(rows).enumerate().map(|(i, sub)| {
                 let usage = sub.info.as_ref().filter(|x| x.total > 0).map(|x| {
                     (
                         x.used() as f32 / x.total as f32 * 100.0,
@@ -663,8 +843,7 @@ impl DashboardPage {
                     t.success
                 };
                 v_flex()
-                    .gap_1()
-                    .py_1()
+                    .gap_0p5()
                     .child(
                         h_flex()
                             .justify_between()
@@ -718,364 +897,181 @@ impl DashboardPage {
                         )
                     })
             }))
-            .when(subs.len() > 5, |d| {
-                d.child(
-                    btn("dash-more")
-                        .small()
-                        .ghost()
-                        .label(t!("btn.view_all", subs.len()))
-                        .on_click(move |_, _, cx| {
-                            state.update(cx, |s, cx| s.set_page(Page::Subscriptions, cx))
-                        }),
-                )
-            })
     }
 }
 
-/// Only the scrolling curves move between samples. Keep their measured bounds
-/// and clip with the dashboard, but paint them outside the cached viewport.
-#[derive(Clone, Default)]
-pub(super) struct TrafficPlot {
-    wake_pending: std::rc::Rc<std::cell::Cell<bool>>,
-    slot: std::rc::Rc<std::cell::Cell<Option<PlotSlot>>>,
-    data: std::rc::Rc<std::cell::RefCell<PlotData>>,
-}
-
+/// Sizes that keep the whole page in view. A short window gets tighter cards
+/// and moves the explanations into tooltips rather than starting to scroll.
 #[derive(Clone, Copy)]
-struct PlotSlot {
-    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
-    clip: gpui_kit::ContentMask<gpui_kit::Pixels>,
+struct Fit {
+    /// Width available to the page, in `dp`.
+    content: f32,
+    /// Window height in `dp`, less what an error message takes.
+    height: f32,
+    compact: bool,
 }
 
-#[derive(Default)]
-struct PlotData {
-    updated: Option<std::time::Instant>,
-    count: usize,
-    wave: Vec<WavePoint>,
-    previous: f32,
-    ceiling: f32,
-    amplitude: f32,
-}
+impl Fit {
+    /// The page needs about 600 dp with its explanations and 480 without.
+    const ROOMY: f32 = 630.;
+    const ERROR: f32 = 72.;
 
-impl PlotData {
-    fn update(&mut self, trend: &crate::state::TrafficTrend) {
-        if self.updated == trend.updated && self.count == trend.samples.len() {
-            return;
+    fn new(content: f32, window_height: f32, failed: bool) -> Self {
+        let height = window_height - if failed { Self::ERROR } else { 0. };
+        Self {
+            content,
+            height,
+            compact: height < Self::ROOMY,
         }
-        self.count = trend.samples.len();
-        self.updated = trend.updated;
-        let samples: Vec<_> = trend
-            .samples
-            .iter()
-            .map(|s| [s.down as f32, s.up as f32])
-            .collect();
-        self.wave = wave_points(&samples);
-        self.previous = wave_ceiling(&self.wave[..self.wave.len().saturating_sub(SUBDIVISIONS)]);
-        self.ceiling = wave_ceiling(&self.wave);
-        self.amplitude = trace_amplitude(&samples);
     }
 
-    fn motion_is_visible(&self, physical_height: f32) -> bool {
-        // Below half a physical pixel, only repaint on the next sample.
-        self.amplitude > 0. && self.amplitude * physical_height >= self.ceiling * 0.5
+    fn gap(self) -> gpui_kit::Pixels {
+        dp(if self.compact { 12. } else { 16. })
+    }
+
+    fn card(self, cx: &App) -> gpui_kit::Div {
+        card(cx).when(self.compact, |d| d.py(dp(12.)))
+    }
+
+    /// Height of the graphic under a reading. It takes a share of a tall
+    /// window, so the lower part does not stay empty.
+    fn bars(self) -> f32 {
+        (26. + (self.height - 560.) * 0.25).clamp(26., 96.)
+    }
+
+    /// Rows that match the height of the quick settings beside them.
+    fn subscriptions(self) -> usize {
+        if self.compact { 3 } else { 4 }
     }
 }
 
-fn trace_amplitude(samples: &[[f32; 2]]) -> f32 {
-    // Once traffic stops, let the last segment settle. Old peaks continue
-    // to scroll out once per sample rather than requesting a minute of frames.
-    if samples.len() < 2 || samples.iter().rev().take(2).all(|s| *s == [0., 0.]) {
-        return 0.;
-    }
-    // A partial trace has a moving leading edge. A full, flat trace does
-    // not move, even when upload and download have different steady rates.
-    let mut low = if samples.len() <= crate::state::TREND_SAMPLES {
-        [0., 0.]
+/// A setting with its explanation, on one line in a compact window.
+fn quick_row(
+    fit: Fit,
+    id: &'static str,
+    title: &'static str,
+    hint: &'static str,
+    control: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    if fit.compact {
+        line_row(id, title, hint, control).into_any_element()
     } else {
-        samples[0]
-    };
-    let mut high = samples[0];
-    for point in samples {
-        for i in 0..2 {
-            low[i] = low[i].min(point[i]);
-            high[i] = high[i].max(point[i]);
-        }
-    }
-    (high[0] - low[0]).max(high[1] - low[1])
-}
-
-impl TrafficPlot {
-    fn slot(&self, trend: &crate::state::TrafficTrend) -> impl IntoElement + use<> {
-        self.data.borrow_mut().update(trend);
-        let slot = self.slot.clone();
-        gpui_kit::canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                let clip = window
-                    .content_mask()
-                    .intersect(&gpui_kit::ContentMask { bounds });
-                slot.set((!clip.bounds.is_empty()).then_some(PlotSlot { bounds, clip }));
-            },
-        )
-        .size_full()
-    }
-
-    pub(super) fn overlay(&self, cx: &App) -> impl IntoElement + use<> {
-        let slot = self.slot.clone();
-        let data = self.data.clone();
-        let wake_pending = self.wake_pending.clone();
-        let t = cx.theme();
-        let (down, up) = (t.chart_1, t.chart_2);
-        gpui_kit::canvas(
-            |_, _, _| (),
-            move |_, _, window, cx| {
-                let Some(PlotSlot { bounds, clip }) = slot.get() else {
-                    return;
-                };
-                let data = data.borrow();
-                if data.count < 2 {
-                    return;
-                }
-                let pad = dp(2.);
-                let graph_height = bounds.size.height - pad * 2.;
-                let animate = !cx.reduce_motion()
-                    && window.is_window_active()
-                    && window.is_visible()
-                    && data.motion_is_visible(graph_height.as_f32() * window.scale_factor());
-                let phase = if animate {
-                    data.updated
-                        .map_or(1., |at| at.elapsed().as_secs_f32().min(1.))
-                } else {
-                    1.
-                };
-                let step = bounds.size.width / (crate::state::TREND_SAMPLES - 1) as f32;
-                let start = bounds.right() - step * (data.count as f32 - 2. + phase);
-                let scale = data.previous * (1. - phase) + data.ceiling * phase;
-                let height = graph_height / scale;
-                window.with_content_mask(Some(clip), |window| {
-                    for (channel, color) in [(1, up), (0, down)] {
-                        paint_wave(
-                            &data.wave,
-                            channel,
-                            color,
-                            gpui_kit::point(start, bounds.bottom() - pad),
-                            step,
-                            height,
-                            window,
-                        );
-                    }
-                });
-                if phase < 1. && !wake_pending.replace(true) {
-                    let due = std::time::Instant::now()
-                        + plot_interval(step.as_f32() * window.scale_factor());
-                    let owner = window.current_view();
-                    wake_plot(window, owner, wake_pending, due);
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
-        .size_full()
+        setting_row(title, Some(hint), control, cx).into_any_element()
     }
 }
 
-// The plot moves one sample width per second. Aim for about two frames
-// per physical pixel. Allow a little headroom for vsync and scheduling jitter.
-// Input and other animations still draw the curve at their native cadence.
-fn plot_interval(pixels_per_sample: f32) -> std::time::Duration {
-    let hz = (pixels_per_sample * 2.).clamp(30., 60.);
-    // At 165 Hz, a 24 px step is normally presented every 3–4 ticks.
-    // The callback runs before drawing, while the deadline starts after it.
-    const VSYNC_HEADROOM: f32 = 0.84;
-    std::time::Duration::from_secs_f32(VSYNC_HEADROOM / hz)
+/// A setting on a single line; the explanation waits in the tooltip.
+fn line_row(
+    id: &'static str,
+    title: &'static str,
+    hint: &'static str,
+    control: impl IntoElement,
+) -> impl IntoElement {
+    h_flex()
+        .h(dp(38.))
+        .justify_between()
+        .items_center()
+        .gap_3()
+        .when(!title.is_empty(), |d| {
+            d.child(
+                div()
+                    .id(id)
+                    .min_w_0()
+                    .text_sm()
+                    .line_height(relative(1.4))
+                    .truncate()
+                    .tooltip(move |window, cx| text_hint(hint, window, cx))
+                    .child(title),
+            )
+        })
+        .child(div().flex_none().child(control))
 }
 
-// Reuse GPUI's frame source, but only request a draw when the curve is due.
-// Keep one pending wake even if other views redraw the window in between.
-fn wake_plot(
-    window: &Window,
-    owner: gpui_kit::EntityId,
-    pending: std::rc::Rc<std::cell::Cell<bool>>,
-    due: std::time::Instant,
-) {
-    window.on_next_frame(move |window, cx| {
-        if !window.is_visible()
-            || !window.is_window_active()
-            || cx.reduce_motion()
-            || AppState::global(cx).read(cx).page != Page::Dashboard
-        {
-            pending.set(false);
-        } else if std::time::Instant::now() >= due {
-            pending.set(false);
-            cx.notify(owner);
-        } else {
-            wake_plot(window, owner, pending, due);
-        }
-    });
+/// Whether the peak fits between a tile's label and its reading. Decided from
+/// the widest reading, so it never comes and goes with the digits.
+fn note_fits(label: &str, content: f32) -> bool {
+    let tile = (content - 2. * 12.) / 3. - 34.;
+    let note = text_width(&t!("chart.peak", "1023 KB/s")) * 12. / 14.;
+    15. + text_width(label) + note + 104. + 3. * 8. <= tile
 }
 
-type WavePoint = (f32, [f32; 2]);
-const SUBDIVISIONS: usize = 12;
-
-fn wave_ceiling(wave: &[WavePoint]) -> f32 {
-    wave.iter()
-        .rev()
-        .take(crate::state::TREND_SAMPLES * SUBDIVISIONS + 1)
-        .fold(64. * 1024., |max: f32, (_, y)| max.max(y[0]).max(y[1]))
-        * 1.15
+/// The scale moves in powers of two, so bars keep their height until the
+/// traffic really changes. The floor stops background chatter from filling it.
+fn bar_ceiling(peak: u64) -> u64 {
+    peak.clamp(64 << 10, 1 << 62).next_power_of_two()
 }
 
-/// A short binomial filter followed by a uniform cubic B-spline. Each span
-/// depends only on samples already received, so new data cannot reshape an
-/// existing wave. The trend lags by two ticks; all numeric readings stay raw.
-fn wave_points(samples: &[[f32; 2]]) -> Vec<WavePoint> {
-    let Some(&start) = samples.first() else {
-        return Vec::new();
-    };
-    let mut out = Vec::with_capacity(1 + SUBDIVISIONS * (samples.len() - 1));
-    out.push((0., start));
-    let mut controls = [start; 4];
-    for i in 1..samples.len() {
-        controls.rotate_left(1);
-        controls[3] = [0, 1].map(|c| {
-            (samples[i.saturating_sub(2)][c] + 2. * samples[i - 1][c] + samples[i][c]) * 0.25
-        });
-        let [a, b, c, d] = controls;
-        for k in 1..=SUBDIVISIONS {
-            let t = k as f32 / SUBDIVISIONS as f32;
-            let u = 1. - t;
-            let x = (i - 1) as f32 + t;
-            let value = [0, 1].map(|ch| {
-                (u * u * u * a[ch]
-                    + (4. - 6. * t * t + 3. * t * t * t) * b[ch]
-                    + (4. - 6. * u * u + 3. * u * u * u) * c[ch]
-                    + t * t * t * d[ch])
-                    / 6.
-            });
-            out.push((x, value));
-        }
-    }
-    out
+/// Left and right edge of a bar in whole device pixels. Spare pixels widen
+/// single bars, never the gaps, and the last bar ends flush with the card.
+fn bar_span(slot: usize, width: f32, gap: f32) -> (f32, f32) {
+    let edge = |i: usize| (i as f32 * (width + gap) / TREND_SAMPLES as f32).round();
+    let start = edge(slot);
+    (start, (edge(slot + 1) - gap).max(start + 1.))
 }
 
-fn paint_wave(
-    run: &[WavePoint],
-    channel: usize,
-    color: Hsla,
-    origin: gpui_kit::Point<gpui_kit::Pixels>,
-    step: gpui_kit::Pixels,
-    height: gpui_kit::Pixels,
-    window: &mut Window,
-) {
-    use gpui_kit::{PathBuilder, point};
-    let (start, floor) = (origin.x, origin.y);
-    let mut fill = PathBuilder::fill();
-    let mut edge = PathBuilder::stroke(dp(1.8));
-    fill.move_to(point(start + step * run[0].0, floor));
-    for (i, &(x, y)) in run.iter().enumerate() {
-        let pos = point(start + step * x, floor - height * y[channel]);
-        fill.line_to(pos);
-        if i == 0 {
-            edge.move_to(pos)
-        } else {
-            edge.line_to(pos)
-        }
-    }
-    fill.line_to(point(start + step * run.last().unwrap().0, floor));
-    fill.close();
-    if let Ok(area) = fill.build() {
-        window.paint_path(area, color.opacity(0.24));
-    }
-    if let Ok(line) = edge.build() {
-        window.paint_path(line, color);
-    }
+/// The age in seconds of the bar at a fraction of the chart's width.
+fn bar_age(x: f32) -> usize {
+    let slot = (x.clamp(0., 1.) * TREND_SAMPLES as f32) as usize;
+    TREND_SAMPLES - 1 - slot.min(TREND_SAMPLES - 1)
 }
 
 #[cfg(test)]
-mod wave_tests {
+mod bar_tests {
     use super::*;
 
     #[test]
-    fn high_refresh_displays_only_pace_the_autonomous_chart() {
-        use std::time::Duration;
-        // Typical 150% scaled window. Only the chart wake-up is delayed;
-        // the native input loop receives every display tick.
-        let interval = plot_interval(24.);
-        let step = Duration::from_secs_f64(1. / 165.);
-        assert!(step * 3 >= interval && step * 2 < interval);
-        for refresh in [60, 90, 120, 144, 165, 240] {
-            let period = Duration::from_secs_f64(1. / refresh as f64);
-            let mut elapsed = Duration::ZERO;
-            let mut draws = 0;
-            for _ in 0..refresh {
-                elapsed += period;
-                if elapsed >= interval {
-                    elapsed = Duration::ZERO;
-                    draws += 1;
+    fn scale_holds_between_steps_and_ignores_chatter() {
+        assert_eq!(bar_ceiling(0), 64 << 10);
+        assert_eq!(bar_ceiling(5_000), 64 << 10);
+        assert_eq!(bar_ceiling(2_200_000), bar_ceiling(4_000_000));
+        for peak in [70_000, 1 << 20, 123_456_789, u64::MAX >> 2] {
+            let ceiling = bar_ceiling(peak);
+            assert!(ceiling >= peak && ceiling / 2 < peak);
+        }
+    }
+
+    #[test]
+    fn bars_fill_the_card_with_even_gaps() {
+        // Tile widths from the smallest window at 100% up to a wide one at 200%.
+        for width in 176..1100 {
+            for gap in [1., 2.] {
+                let width = width as f32;
+                let spans: Vec<_> = (0..TREND_SAMPLES)
+                    .map(|slot| bar_span(slot, width, gap))
+                    .collect();
+                assert_eq!(spans[0].0, 0.);
+                assert_eq!(spans[TREND_SAMPLES - 1].1, width);
+                assert!(spans.iter().all(|(a, b)| b - a >= 1.));
+                if width / TREND_SAMPLES as f32 >= gap + 2. {
+                    assert!(spans.windows(2).all(|p| p[1].0 - p[0].1 == gap));
                 }
             }
-            assert!(
-                (30..=60).contains(&draws),
-                "unexpected cadence at {refresh} Hz: {draws}"
-            );
         }
-        assert_eq!(plot_interval(10.), plot_interval(15.));
-        assert_eq!(plot_interval(100.), plot_interval(30.));
-        assert!(plot_interval(30.) < interval && interval < plot_interval(15.));
     }
 
     #[test]
-    fn animation_stops_for_flat_history_and_after_the_last_segment() {
-        let moving = [0., 1024.];
-        let zero = [0., 0.];
-        assert_eq!(trace_amplitude(&[]), 0.);
-        assert_eq!(trace_amplitude(&[moving]), 0.);
-        assert_eq!(trace_amplitude(&[zero, zero]), 0.);
-        assert_eq!(trace_amplitude(&[moving, moving]), 1024.);
-        assert_eq!(trace_amplitude(&[moving, zero]), 1024.);
-        assert_eq!(trace_amplitude(&[moving, zero, zero]), 0.);
-        assert_eq!(trace_amplitude(&[moving, zero, zero, moving]), 1024.);
-
-        let mut steady = [[100_000., 30_000.]; crate::state::TREND_SAMPLES + 1];
-        assert_eq!(trace_amplitude(&steady), 0.);
-        steady[1][0] += 80.;
-        let plot = PlotData {
-            amplitude: trace_amplitude(&steady),
-            ceiling: 115_000.,
-            ..Default::default()
-        };
-        assert!(!plot.motion_is_visible(180.));
-        assert!(plot.motion_is_visible(800.));
-    }
-
-    #[test]
-    fn burst_is_rounded_without_overshoot_or_channel_bleed() {
-        let mut samples = [[0., 0.5]; 12];
-        samples[3][0] = 1.;
-        let points = wave_points(&samples);
-        assert!(
-            points
-                .iter()
-                .all(|(_, y)| (0.0..0.5).contains(&y[0]) && (y[1] - 0.5).abs() < 1e-6)
-        );
-        assert!(points[5 * SUBDIVISIONS].1[0] > 0.4);
-        assert_eq!(points.last().unwrap().1[0], 0.);
-        let sum: f32 = points.iter().step_by(SUBDIVISIONS).map(|p| p.1[0]).sum();
-        assert!((sum - 1.).abs() < 1e-6);
-    }
-
-    #[test]
-    fn appending_and_rolling_preserve_visible_history_and_scale() {
-        let samples: Vec<_> = (0..67)
-            .map(|i| [((i * 29) % 13) as f32 * 1e5, i as f32])
+    fn page_tightens_before_it_would_scroll() {
+        // The smallest window BoxPilot allows, then an everyday one.
+        assert!(Fit::new(748., 560., false).compact);
+        assert!(!Fit::new(956., 800., false).compact);
+        // An error message takes room of its own.
+        assert!(!Fit::new(956., 680., false).compact);
+        assert!(Fit::new(956., 680., true).compact);
+        let bars: Vec<_> = (400..1600)
+            .map(|h| Fit::new(956., h as f32, false).bars())
             .collect();
-        let before = wave_points(&samples[..66]);
-        let after = wave_points(&samples[1..]);
-        let old = &after[..after.len() - SUBDIVISIONS];
-        assert_eq!(wave_ceiling(&before), wave_ceiling(old));
-        for i in 4 * SUBDIVISIONS..old.len() {
-            assert_eq!(before[i + SUBDIVISIONS].1, old[i].1);
-        }
+        assert!(bars.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!((bars[0], bars[bars.len() - 1]), (26., 96.));
+    }
+
+    #[test]
+    fn pointer_finds_the_newest_bar_on_the_right() {
+        assert_eq!(bar_age(1.), 0);
+        assert_eq!(bar_age(0.999), 0);
+        assert_eq!(bar_age(0.), TREND_SAMPLES - 1);
+        assert_eq!(bar_age(-1.), TREND_SAMPLES - 1);
+        assert_eq!(bar_age(0.5), TREND_SAMPLES / 2 - 1);
     }
 }
 
@@ -1090,69 +1086,31 @@ fn status_key(s: &CoreStatus) -> u8 {
 }
 
 impl Render for DashboardPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let st = self.state.read(cx);
-        let engine = st.engine.clone();
-        let last = st.traffic;
-        let (sup, sdown) = (st.session_up, st.session_down);
-        let t = cx.theme();
-        let (c_up, c_down, c_total, c_nodes) = (t.chart_2, t.chart_1, t.info, t.success);
-        let subs = engine.subscriptions().len();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let chart = self.state.read(cx).desktop.settings().traffic_chart;
+        let height = window.viewport_size().height.as_f32() / super::layout::scale();
+        let failed = matches!(self.state.read(cx).engine.status(), CoreStatus::Failed(_));
+        let fit = Fit::new(super::layout::metrics(window).content, height, failed);
         page(t!("nav.dashboard"), None, vec![], cx)
-            .child(self.hero(cx))
+            .gap(fit.gap())
+            .child(self.hero(fit, cx))
             .child(
                 h_flex()
-                    .gap_4()
-                    .flex_wrap()
-                    .child(Self::stat(
-                        IconName::ArrowUp,
-                        t!("stat.upload"),
-                        fmt_speed(last.up),
-                        t!("stat.current").into(),
-                        c_up,
-                        cx,
-                    ))
-                    .child(Self::stat(
-                        IconName::ArrowDown,
-                        t!("stat.download"),
-                        fmt_speed(last.down),
-                        t!("stat.current").into(),
-                        c_down,
-                        cx,
-                    ))
-                    .child(Self::stat(
-                        extra_icon(Lucide::ArrowDownUp),
-                        t!("stat.session"),
-                        fmt_bytes(sup + sdown),
-                        format!("↑ {}  ↓ {}", fmt_bytes(sup), fmt_bytes(sdown)),
-                        c_total,
-                        cx,
-                    ))
-                    .child(Self::stat(
-                        extra_icon(Lucide::Earth),
-                        t!("stat.nodes"),
-                        engine.total_nodes().to_string(),
-                        t!("stat.from_subs", subs),
-                        c_nodes,
-                        cx,
-                    )),
-            )
-            .child(self.chart(cx))
-            .child(
-                // Columns share the row height, so neither leaves a hole.
-                h_flex()
-                    .gap_4()
+                    .gap(fit.gap())
                     .flex_wrap()
                     .items_stretch()
-                    .child(self.controls(cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(dp(340.))
-                            .gap_4()
-                            .child(self.now_using(cx))
-                            .child(self.subscriptions(cx)),
-                    ),
+                    .child(self.speed_tile(Direction::Down, chart, fit, cx))
+                    .child(self.speed_tile(Direction::Up, chart, fit, cx))
+                    .child(self.session_tile(chart, fit, cx)),
+            )
+            .child(
+                // Both cards share the row height, so neither leaves a hole.
+                h_flex()
+                    .gap(fit.gap())
+                    .flex_wrap()
+                    .items_stretch()
+                    .child(self.controls(fit, cx))
+                    .child(self.subscriptions(fit, cx)),
             )
     }
 }

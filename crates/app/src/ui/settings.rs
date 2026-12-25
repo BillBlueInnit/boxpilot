@@ -709,6 +709,15 @@ impl SettingsPage {
                 |settings, enabled| settings.reduce_motion = enabled,
                 cx,
             ))
+            .child(desktop_switch(
+                "traffic-chart",
+                t!("set.traffic_chart"),
+                t!("set.traffic_chart_desc"),
+                s.traffic_chart,
+                &desktop,
+                |settings, enabled| settings.traffic_chart = enabled,
+                cx,
+            ))
             .child(setting_row(
                 t!("set.scale"),
                 None,

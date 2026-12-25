@@ -531,7 +531,6 @@ pub struct MainView {
     state: Entity<AppState>,
     sidebar: Entity<Sidebar>,
     viewport: Entity<PageViewport>,
-    plot: dashboard::TrafficPlot,
     toasts: Entity<toast::ToastHost>,
     last_theme: ThemePref,
     last_accent: crate::preferences::Accent,
@@ -589,7 +588,6 @@ impl MainView {
                     window.refresh();
                 }
                 // State notifications include navigation, badges and preferences.
-                // A chart animation alone leaves both subtrees reusable.
                 this.sidebar.update(cx, |_, cx| cx.notify());
                 this.viewport.update(cx, |_, cx| cx.notify());
                 cx.notify();
@@ -615,10 +613,9 @@ impl MainView {
         let sidebar = cx.new(|_| Sidebar {
             state: state.clone(),
         });
-        let plot = dashboard::TrafficPlot::default();
         let viewport = cx.new(|cx| PageViewport {
             state: state.clone(),
-            dashboard: cx.new(|cx| dashboard::DashboardPage::new(plot.clone(), cx)),
+            dashboard: cx.new(|cx| dashboard::DashboardPage::new(cx)),
             proxies: cx.new(|cx| proxies::ProxiesPage::new(window, cx)),
             subscriptions: cx.new(|cx| subscriptions::SubscriptionsPage::new(window, cx)),
             rules: cx.new(|cx| rules::RulesPage::new(window, cx)),
@@ -631,7 +628,6 @@ impl MainView {
         Self {
             viewport,
             sidebar,
-            plot,
             toasts,
             state,
             last_theme: settings.theme,
@@ -1022,7 +1018,6 @@ impl Render for PageViewport {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = self.state.read(cx).page;
         // What was applied (macOS may fall back to opaque), not just the setting.
         let mica = layout::translucent();
         let t = cx.theme();
@@ -1101,15 +1096,11 @@ impl Render for MainView {
                                 .border_color(sheet_edge)
                                 .rounded_tl(sheet_radius)
                         })
-                        .relative()
                         .child(
                             self.viewport
                                 .clone()
                                 .cached(gpui_kit::StyleRefinement::default().size_full()),
-                        )
-                        .when(page == Page::Dashboard, |body| {
-                            body.child(self.plot.overlay(cx))
-                        }),
+                        ),
                 ),
             )
             .child(gpui_kit::deferred(self.toasts.clone()).with_priority(100));

@@ -25,7 +25,10 @@ pub(super) static STRINGS: &[super::Entry] = &[
     ),
     ("btn.browse", ["Browse…", "浏览…", "瀏覽…", "Обзор…"]),
     ("btn.cancel", ["Cancel", "取消", "取消", "Отмена"]),
-    ("btn.change_node", ["Change", "切换", "切換", "Сменить"]),
+    (
+        "btn.change_node",
+        ["Change node", "切换节点", "切換節點", "Сменить узел"],
+    ),
     (
         "btn.check_now",
         [
@@ -271,7 +274,6 @@ pub(super) static STRINGS: &[super::Entry] = &[
         "chart.peak",
         ["peak {0}", "峰值 {0}", "峰值 {0}", "пик {0}"],
     ),
-    ("chart.traffic", ["Traffic", "流量", "流量", "Трафик"]),
     // core
     (
         "core.available",
@@ -352,10 +354,10 @@ pub(super) static STRINGS: &[super::Entry] = &[
     (
         "dash.detail_running",
         [
-            "{0} mode · {1} · {2}",
-            "{0}模式 · {1} · {2}",
-            "{0}模式 · {1} · {2}",
-            "Режим «{0}» · {1} · {2}",
+            "{1} · {0} mode · {2}",
+            "{1} · {0}模式 · {2}",
+            "{1} · {0}模式 · {2}",
+            "{1} · режим «{0}» · {2}",
         ],
     ),
     (
@@ -375,10 +377,6 @@ pub(super) static STRINGS: &[super::Entry] = &[
             "請先新增訂閱或本機節點。",
             "Добавьте подписку или локальный узел.",
         ],
-    ),
-    (
-        "dash.now_using",
-        ["Now using", "当前节点", "目前節點", "Сейчас используется"],
     ),
     (
         "dash.ready",
@@ -770,21 +768,7 @@ pub(super) static STRINGS: &[super::Entry] = &[
         ],
     ),
     // stat
-    (
-        "stat.current",
-        ["current speed", "当前速度", "目前速度", "текущая скорость"],
-    ),
     ("stat.download", ["Download", "下载", "下載", "Загрузка"]),
-    (
-        "stat.from_subs",
-        [
-            "from {0} subscription(s)",
-            "来自 {0} 个订阅",
-            "來自 {0} 個訂閱",
-            "подписок: {0}",
-        ],
-    ),
-    ("stat.nodes", ["Nodes", "节点", "節點", "Узлы"]),
     (
         "stat.session",
         ["Session", "本次会话", "本次工作階段", "Сеанс"],

@@ -411,6 +411,17 @@ pub fn text_width(s: &str) -> f32 {
         .sum()
 }
 
+/// Width of one segment, and the inset around the row of segments.
+fn segment_width(labels: impl Iterator<Item = &'static str>) -> f32 {
+    (labels.map(text_width).fold(0.0f32, f32::max) + 26.0).clamp(56.0, 170.0)
+}
+const SEGMENT_PAD: f32 = 3.0;
+
+/// Width in `dp` of a [`segmented`] control with these labels.
+pub fn segmented_width(labels: &[&'static str]) -> f32 {
+    segment_width(labels.iter().copied()) * labels.len() as f32 + SEGMENT_PAD * 2.0
+}
+
 /// Segmented control whose selection thumb slides on a spring.
 pub fn segmented<T: Copy + PartialEq + 'static, F: Fn(T, &mut Window, &mut App) + 'static>(
     id: &str,
@@ -421,12 +432,8 @@ pub fn segmented<T: Copy + PartialEq + 'static, F: Fn(T, &mut Window, &mut App) 
 ) -> impl IntoElement + use<T, F> {
     let t = cx.theme();
     let on_select = Rc::new(on_select);
-    let widest = options
-        .iter()
-        .map(|(l, _)| text_width(l))
-        .fold(0.0f32, f32::max);
-    let seg_w = (widest + 26.0).clamp(56.0, 170.0);
-    let pad = 3.0;
+    let seg_w = segment_width(options.iter().map(|(l, _)| *l));
+    let pad = SEGMENT_PAD;
     let idx = options.iter().position(|(_, v)| *v == current).unwrap_or(0);
     let thumb_x = pad + idx as f32 * seg_w;
     let frost =
@@ -1090,7 +1097,7 @@ pub fn metric_chip(
 }
 
 /// A two-letter country code; hovering tells where it came from.
-pub fn country_badge(c: &Country, id: SharedString, cx: &App) -> impl IntoElement {
+pub fn country_badge(c: &Country, id: SharedString, cx: &App) -> impl IntoElement + use<> {
     let t = cx.theme();
     let tip: SharedString = match &c.origin {
         Origin::Name => t!("geo.from_name").into(),

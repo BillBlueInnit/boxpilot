@@ -195,6 +195,8 @@ pub struct DesktopSettings {
     /// Interface size in percent; 0 follows the OS text-size setting.
     pub ui_scale: u32,
     pub reduce_motion: bool,
+    /// Dashboard: the last minute of traffic under the current speeds.
+    pub traffic_chart: bool,
     /// Window position and size from the last session (logical pixels).
     pub window: Option<SavedWindow>,
 }
@@ -217,6 +219,7 @@ impl Default for DesktopSettings {
             last_update_check: 0,
             ui_scale: 0,
             reduce_motion: false,
+            traffic_chart: true,
             window: None,
         }
     }
@@ -361,6 +364,20 @@ mod tests {
         prefs.reset().unwrap();
         assert!(!prefs.edit(|s| s.ui_scale = 175).unwrap());
         assert!(!prefs.path.exists());
+    }
+    #[test]
+    fn traffic_chart_defaults_on_for_existing_files_and_stays_off_once_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path().to_owned());
+        std::fs::write(paths.root.join("desktop.json"), br#"{"ui_scale":115}"#).unwrap();
+        let mut prefs = Preferences::load(&paths);
+        assert!(prefs.current.traffic_chart);
+        prefs.edit(|s| s.traffic_chart = false).unwrap();
+        let reopened = Preferences::load(&paths).current;
+        assert!(!reopened.traffic_chart);
+        assert_eq!(reopened.ui_scale, 115);
+        // Hiding the chart is a desktop choice and never reaches the engine file.
+        assert!(!paths.settings_file().exists());
     }
     #[test]
     fn unreadable_preferences_are_never_overwritten_on_close() {
