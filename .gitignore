@@ -18,12 +18,5 @@ Thumbs.db
 # Packaged builds
 /dist/
 
-# Local working notes
-/AGENTS.md
-/CLAUDE.md
-/principle.md
-/ARCHITECTURE.md
-/CONTRIBUTING.md
-
 # Generated Linux icons (packaging/linux/build.sh)
 /packaging/linux/icons/
