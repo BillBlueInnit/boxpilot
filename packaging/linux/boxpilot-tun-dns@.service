@@ -1,0 +1,23 @@
+[Unit]
+Description=BoxPilot TUN DNS for link %i
+After=systemd-resolved.service
+ConditionPathExists=/run/systemd/resolve/stub-resolv.conf
+ConditionPathExists=/sys/class/net/BoxPilot/tun_flags
+
+[Service]
+Type=oneshot
+# Ignore stale events. Use the index for all writes so a replacement interface
+# cannot inherit them. resolved drops per-link settings when the link goes away.
+ExecCondition=/usr/bin/grep -Fxq -- %i /sys/class/net/BoxPilot/ifindex
+ExecStart=/usr/bin/resolvectl --no-ask-password dnsovertls %i no
+ExecStart=/usr/bin/resolvectl --no-ask-password dns %i 172.19.0.2
+ExecStart=/usr/bin/resolvectl --no-ask-password domain %i ~.
+ExecStart=/usr/bin/resolvectl --no-ask-password default-route %i yes
+Restart=on-failure
+RestartSec=300ms
+TimeoutStartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK

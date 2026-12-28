@@ -1,0 +1,2 @@
+# One service per kernel link, including when a reload immediately reuses the name.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="BoxPilot", TEST=="tun_flags", ATTR{type}=="65534", TAG+="systemd", ENV{SYSTEMD_WANTS}+="boxpilot-tun-dns@$env{IFINDEX}.service"

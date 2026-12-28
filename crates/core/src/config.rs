@@ -718,7 +718,7 @@ pub(crate) fn build_config_with_countries(
         json!({ "level": s.log_level, "timestamp": true }),
     );
     config.insert("dns".into(), dns);
-    let mut inbounds = build_inbounds(s);
+    let mut inbounds = build_inbounds(s, v);
     if probe {
         let users: Vec<Value> = (0..PROBE_SLOTS)
             .map(|slot| json!({ "username": probe_user(slot), "password": PROBE_PASS }))
@@ -784,7 +784,7 @@ fn all_known_tags(outbounds: &[Value], endpoints: &[Value]) -> HashSet<String> {
         .collect()
 }
 
-fn build_inbounds(s: &Settings) -> Vec<Value> {
+fn build_inbounds(s: &Settings, version: CoreVersion) -> Vec<Value> {
     let mut inbounds = vec![json!({
         "type": "mixed",
         "tag": "mixed-in",
@@ -806,6 +806,12 @@ fn build_inbounds(s: &Settings) -> Vec<Value> {
             "strict_route": strict_route,
             "stack": s.tun_stack.as_str(),
         });
+        // On Linux the default invokes resolvectl once per link property,
+        // each a separate polkit action. The packaged device hook sets link
+        // DNS instead. Keep auto_route and the explicit hijack-dns rule.
+        if cfg!(target_os = "linux") && version.at_least(1, 14) {
+            tun["dns_mode"] = json!("disabled");
+        }
         if s.game_direct_bypass {
             // Exclude private / CGNAT / link-local ranges from TUN routing so
             // split-tunnel game accelerator virtual adapters coexist cleanly
@@ -1276,6 +1282,48 @@ mod tests {
         assert_eq!(d["server_port"], 853);
         assert_eq!(d["domain_resolver"], "dns-local");
         assert_eq!(dns_server("223.5.5.5", "d", None)["type"], "udp");
+    }
+
+    #[test]
+    fn tun_dns_is_versioned_and_linux_only() {
+        let mut settings = Settings::default();
+        settings.tun_enabled = true;
+        settings.fake_ip = true;
+        for minor in [12, 13, 14, 15] {
+            let version = CoreVersion {
+                major: 1,
+                minor,
+                patch: 0,
+            };
+            let built = build_config(&BuildInput {
+                settings: &settings,
+                groups: vec![],
+                version,
+                rule_set_dir: None,
+                providers: &[],
+                custom_groups: &[],
+            });
+            let config = &built.config;
+            let tun = &config["inbounds"][1];
+            assert_eq!(tun["auto_route"], true);
+            if cfg!(target_os = "linux") && minor >= 14 {
+                assert_eq!(tun["dns_mode"], "disabled");
+                assert_eq!(tun["interface_name"], "BoxPilot");
+            } else {
+                assert!(tun.get("dns_mode").is_none());
+            }
+            assert_eq!(config["route"]["rules"][1]["action"], "hijack-dns");
+            assert!(
+                config["dns"]["servers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["type"] == "fakeip")
+            );
+            settings.tun_enabled = false;
+            assert_eq!(build_inbounds(&settings, version).len(), 1);
+            settings.tun_enabled = true;
+        }
     }
 
     #[test]

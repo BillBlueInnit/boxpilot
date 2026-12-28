@@ -228,6 +228,24 @@ impl Engine {
                 &st.countries,
             )
         });
+        // Portable builds may be run without installing the Linux package.
+        // Keep native DNS on resolved hosts without the device hook: queries
+        // bound to a physical interface can otherwise bypass TUN entirely.
+        #[cfg(target_os = "linux")]
+        let built = {
+            let mut built = built;
+            if settings.tun_enabled
+                && version.at_least(1, 14)
+                && Path::new("/run/systemd/resolve/stub-resolv.conf").exists()
+                && !sys::tun_dns_hook_installed()
+                && let Some(inbounds) = built.config["inbounds"].as_array_mut()
+            {
+                for tun in inbounds.iter_mut().filter(|i| i["type"] == "tun") {
+                    tun["dns_mode"] = serde_json::json!("hijack");
+                }
+            }
+            built
+        };
         // With TUN, macOS asks the core for DNS (see `sync_tun_dns`); the
         // core's own system-resolver lookups go to the network's DNS server.
         #[cfg(target_os = "macos")]

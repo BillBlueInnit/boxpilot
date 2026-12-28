@@ -28,6 +28,8 @@ sha256sums_x86_64=('SKIP')
 package() {
   install -Dm755 boxpilot "$pkgdir/usr/bin/boxpilot"
   install -Dm644 share/applications/boxpilot.desktop -t "$pkgdir/usr/share/applications/"
+  install -Dm644 lib/udev/rules.d/90-boxpilot-tun.rules "$pkgdir/usr/lib/udev/rules.d/90-boxpilot-tun.rules"
+  install -Dm644 lib/systemd/system/boxpilot-tun-dns@.service "$pkgdir/usr/lib/systemd/system/boxpilot-tun-dns@.service"
   install -Dm644 share/metainfo/io.github.billblueinnit.boxpilot.metainfo.xml -t "$pkgdir/usr/share/metainfo/"
   for icon in share/icons/hicolor/*/apps/boxpilot.png; do
     install -Dm644 "$icon" "$pkgdir/usr/$icon"

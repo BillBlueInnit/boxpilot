@@ -47,6 +47,8 @@ if wants tar || wants arch; then
     install -Dm644 LICENSE "$stage/LICENSE"
     install -Dm644 README.md "$stage/README.md"
     install -Dm644 packaging/linux/boxpilot.desktop "$stage/share/applications/boxpilot.desktop"
+    install -Dm644 packaging/linux/90-boxpilot-tun.rules "$stage/lib/udev/rules.d/90-boxpilot-tun.rules"
+    install -Dm644 packaging/linux/boxpilot-tun-dns@.service "$stage/lib/systemd/system/boxpilot-tun-dns@.service"
     install -Dm644 packaging/linux/io.github.billblueinnit.boxpilot.metainfo.xml \
         "$stage/share/metainfo/io.github.billblueinnit.boxpilot.metainfo.xml"
     cp -r packaging/linux/icons "$stage/share/icons"

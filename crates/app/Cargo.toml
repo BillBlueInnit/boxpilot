@@ -28,6 +28,8 @@ recommends = "mesa-vulkan-drivers, libcap2-bin, pkexec | policykit-1, sudo"
 assets = [
     ["target/release/boxpilot", "usr/bin/", "755"],
     ["../../packaging/linux/boxpilot.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/linux/90-boxpilot-tun.rules", "usr/lib/udev/rules.d/90-boxpilot-tun.rules", "644"],
+    ["../../packaging/linux/boxpilot-tun-dns@.service", "usr/lib/systemd/system/boxpilot-tun-dns@.service", "644"],
     ["../../packaging/linux/io.github.billblueinnit.boxpilot.metainfo.xml", "usr/share/metainfo/", "644"],
     ["../../packaging/linux/icons/hicolor/16x16/apps/boxpilot.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
     ["../../packaging/linux/icons/hicolor/24x24/apps/boxpilot.png", "usr/share/icons/hicolor/24x24/apps/", "644"],
@@ -48,6 +50,8 @@ url = "https://github.com/BillBlueInnit/boxpilot"
 assets = [
     { source = "target/release/boxpilot", dest = "/usr/bin/boxpilot", mode = "755" },
     { source = "../../packaging/linux/boxpilot.desktop", dest = "/usr/share/applications/boxpilot.desktop", mode = "644" },
+    { source = "../../packaging/linux/90-boxpilot-tun.rules", dest = "/usr/lib/udev/rules.d/90-boxpilot-tun.rules", mode = "644" },
+    { source = "../../packaging/linux/boxpilot-tun-dns@.service", dest = "/usr/lib/systemd/system/boxpilot-tun-dns@.service", mode = "644" },
     { source = "../../packaging/linux/io.github.billblueinnit.boxpilot.metainfo.xml", dest = "/usr/share/metainfo/io.github.billblueinnit.boxpilot.metainfo.xml", mode = "644" },
     { source = "../../packaging/linux/icons/hicolor/16x16/apps/boxpilot.png", dest = "/usr/share/icons/hicolor/16x16/apps/boxpilot.png", mode = "644" },
     { source = "../../packaging/linux/icons/hicolor/24x24/apps/boxpilot.png", dest = "/usr/share/icons/hicolor/24x24/apps/boxpilot.png", mode = "644" },

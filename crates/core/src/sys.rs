@@ -1190,6 +1190,20 @@ mod imp {
         autostart_file(name).is_file()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn tun_dns_hook_installed() -> bool {
+        [
+            "udev/rules.d/90-boxpilot-tun.rules",
+            "systemd/system/boxpilot-tun-dns@.service",
+        ]
+        .iter()
+        .all(|file| {
+            ["/usr/lib", "/run", "/etc"]
+                .iter()
+                .any(|base| Path::new(base).join(file).is_file())
+        })
+    }
+
     /// TUN on Linux needs CAP_NET_ADMIN on the core binary, or a setuid-root core.
     #[cfg(not(target_os = "macos"))]
     pub fn core_tun_privileged(core: &Path) -> bool {
@@ -1301,6 +1315,9 @@ mod imp {
     /// caller asks for the password itself (see [`grant_tun_privilege_sudo`]).
     #[cfg(not(target_os = "macos"))]
     pub fn grant_tun_privilege(core: &Path) -> Result<()> {
+        if core_tun_privileged(core) || is_elevated() {
+            return Ok(());
+        }
         if nosuid_mount(core) {
             bail!(
                 "{} is on a filesystem mounted nosuid, where Linux ignores the TUN permission",
@@ -1310,6 +1327,7 @@ mod imp {
         let cmd = grant_command(core);
         if let Some(pkexec) = system_tool("pkexec") {
             let out = Command::new(&pkexec)
+                .arg("--disable-internal-agent")
                 .args(&cmd)
                 .output()
                 .context("run pkexec")?;
@@ -1321,7 +1339,13 @@ mod imp {
             if out.status.code() == Some(126) {
                 bail!("the administrator prompt was cancelled");
             }
-            log::warn!("pkexec: {}", String::from_utf8_lossy(&out.stderr).trim());
+            let message = String::from_utf8_lossy(&out.stderr);
+            // A failed privileged command (e.g. unsupported file capabilities)
+            // cannot be fixed by prompting for the same password through sudo.
+            if out.status.code() != Some(127) {
+                bail!("pkexec: {}", message.trim());
+            }
+            log::warn!("pkexec: {}", message.trim());
         }
         let Some(sudo) = system_tool("sudo") else {
             bail!("neither polkit (pkexec) nor sudo could ask for the administrator password");

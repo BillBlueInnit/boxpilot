@@ -68,6 +68,8 @@ The primary desktop instance imports UI fields from legacy `settings.json` into 
 
 Country display uses the measured exit first, then a hint in the node name, then the server IP's GeoIP result. Relays can exit in a different country from their entry server. Recheck the exit when the node in use changes.
 
+On Linux with sing-box 1.14 or newer, the native packages install a udev rule and a systemd oneshot service for the BoxPilot TUN link. The link index identifies each run. The service sets per-link DNS to the IPv4 TUN peer (which also answers AAAA queries) and routes all domains there. Removing the link removes those settings. Keep the peer address, interface name and explicit DNS route in sync with the package. On hosts running systemd-resolved without the hook, the desktop engine retains sing-box native DNS to avoid silently losing link DNS.
+
 ## Persistence and recovery
 
 The [store](crates/core/src/store.rs) selects portable or per-user paths. Subscription writers prepare a new snapshot under a writer lock. A content edit stages a separate immutable cache generation. Replacing `subscriptions.json` publishes that generation on disk. The engine then publishes the snapshot to readers and retires the old cache. Deletion removes the entry from the index before cleaning its files. Keep file I/O outside the subscription state lock so getters can return the previous snapshot while a write is pending.

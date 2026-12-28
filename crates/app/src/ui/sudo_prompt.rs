@@ -26,6 +26,7 @@ use crate::state::AppState;
 use crate::t;
 
 struct SudoPrompt {
+    _prompt: std::sync::Arc<()>,
     password: Entity<InputState>,
     error: Option<SharedString>,
     busy: bool,
@@ -161,7 +162,7 @@ impl Render for SudoPrompt {
 }
 
 /// Opens the password dialog; `apply` runs once the grant succeeds.
-pub fn open(apply: Option<fn(&mut Settings)>, cx: &mut App) {
+pub fn open(apply: Option<fn(&mut Settings)>, prompt: std::sync::Arc<()>, cx: &mut App) {
     super::show_main_window(cx);
     let Some(handle) = AppState::global(cx).read(cx).window else {
         return;
@@ -184,6 +185,7 @@ pub fn open(apply: Option<fn(&mut Settings)>, cx: &mut App) {
                 },
             );
             SudoPrompt {
+                _prompt: prompt,
                 password,
                 error: None,
                 busy: false,

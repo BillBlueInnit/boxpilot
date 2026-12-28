@@ -106,6 +106,29 @@ fn client(mode: &str) -> Command {
     c
 }
 
+/// A fresh ifindex on each launch must receive its own resolved settings
+/// even when the previous link disappeared only milliseconds earlier.
+#[cfg(target_os = "linux")]
+async fn check_tun_dns() {
+    for _ in 0..50 {
+        let has = |property: &str, expected: &str| {
+            let out = Command::new("/usr/bin/resolvectl")
+                .args(["--no-ask-password", property, "BoxPilot"])
+                .output()
+                .unwrap();
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout)
+                    .split_whitespace()
+                    .any(|s| s == expected)
+        };
+        if has("dns", boxpilot_core::config::TUN_DNS) && has("domain", "~.") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("missing systemd-resolved settings for the BoxPilot TUN link");
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let core = args.next().expect("core path");
@@ -165,6 +188,12 @@ fn main() {
                 println!("  core: {}", l.message);
             }
             return false;
+        }
+        #[cfg(target_os = "linux")]
+        if mode == "tun" && std::env::var_os("BOXPILOT_DNS_CALLS").is_some() {
+            check_tun_dns().await;
+            engine.restart_async().await.unwrap();
+            check_tun_dns().await;
         }
         engine.select_proxy("Proxy", "Node");
         tokio::time::sleep(Duration::from_secs(3)).await;

@@ -9,6 +9,8 @@ on:
     branches: [main, 'live/**']
     paths:
       - 'crates/core/**'
+      - 'packaging/linux/90-boxpilot-tun.rules'
+      - 'packaging/linux/boxpilot-tun-dns@.service'
       - '.github/workflows/live.yml'
       - '.github/actions/prepare-sing-box/**'
   workflow_dispatch:
@@ -78,6 +80,26 @@ jobs:
           XDG_CURRENT_DESKTOP=GNOME dbus-run-session -- \
             ./target/release/examples/platform_live "$SING_BOX" "$RUNNER_TEMP/live-sysproxy" sysproxy
 
+      - name: Install and verify the Linux TUN DNS hook
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo install -m644 packaging/linux/boxpilot-tun-dns@.service /run/systemd/system/
+          sudo install -Dm644 packaging/linux/90-boxpilot-tun.rules -t /run/udev/rules.d/
+          sudo systemctl daemon-reload
+          sudo udevadm control --reload
+          systemctl is-active systemd-resolved
+          # The unit uses an absolute path. Record any additional calls by
+          # the unprivileged core, including flush-caches and revert.
+          mkdir -p "$RUNNER_TEMP/dns-check"
+          cat > "$RUNNER_TEMP/dns-check/resolvectl" <<'SCRIPT'
+          #!/bin/sh
+          echo "$*" >> "$BOXPILOT_DNS_CALLS"
+          exit 1
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/dns-check/resolvectl"
+
       - name: TUN
         timeout-minutes: 5
         if: success() || failure()
@@ -90,10 +112,25 @@ jobs:
           # What BoxPilot's one-time TUN permission does on each system.
           case "${{ runner.os }}" in
             macOS) sudo chown root:wheel "$core" && sudo chmod u+s "$core" ;;
-            Linux) sudo setcap cap_net_admin,cap_net_bind_service+ep "$core" ;;
+            Linux)
+              sudo setcap cap_net_admin,cap_net_bind_service+ep "$core"
+              export PATH="$RUNNER_TEMP/dns-check:$PATH"
+              export BOXPILOT_DNS_CALLS="$RUNNER_TEMP/dns-check/calls"
+              ;;
           esac
           echo "TUN_CORE=$core" >> "$GITHUB_ENV"
           ./target/release/examples/platform_live "$core" "$RUNNER_TEMP/live-tun" tun
+
+      - name: Verify TUN cleanup and absence of interactive DNS actions
+        if: runner.os == 'Linux' && always()
+        shell: bash
+        run: |
+          sudo journalctl -b -u 'boxpilot-tun-dns@*' --no-pager
+          if test -s "$RUNNER_TEMP/dns-check/calls"; then
+            cat "$RUNNER_TEMP/dns-check/calls"
+            exit 1
+          fi
+          test ! -e /sys/class/net/BoxPilot
 
       - name: TUN with a setuid core (Linux without setcap)
         timeout-minutes: 5

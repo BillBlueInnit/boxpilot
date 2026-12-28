@@ -58,6 +58,8 @@ package() {
   cd "$pkgname-$pkgver"
   install -Dm755 target/release/boxpilot "$pkgdir/usr/bin/boxpilot"
   install -Dm644 packaging/linux/boxpilot.desktop -t "$pkgdir/usr/share/applications/"
+  install -Dm644 packaging/linux/90-boxpilot-tun.rules "$pkgdir/usr/lib/udev/rules.d/90-boxpilot-tun.rules"
+  install -Dm644 packaging/linux/boxpilot-tun-dns@.service "$pkgdir/usr/lib/systemd/system/boxpilot-tun-dns@.service"
   install -Dm644 packaging/linux/io.github.billblueinnit.boxpilot.metainfo.xml -t "$pkgdir/usr/share/metainfo/"
   for icon in packaging/linux/icons/hicolor/*/apps/boxpilot.png; do
     install -Dm644 "$icon" "$pkgdir/usr/share/icons/${icon#packaging/linux/icons/}"

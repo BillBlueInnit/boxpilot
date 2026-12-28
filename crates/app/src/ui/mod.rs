@@ -445,13 +445,18 @@ pub fn toggle_run_as_admin(enable: bool, cx: &mut App) {
 /// Linux without a polkit agent gets BoxPilot's own password dialog.
 fn grant_core_privilege(apply: Option<fn(&mut Settings)>, cx: &mut App) {
     let engine = AppState::engine(cx);
-    let window = AppState::global(cx).read(cx).window;
+    let state = AppState::global(cx);
+    let Some(prompt) = state.update(cx, |s, _| s.tun_prompt.begin()) else {
+        return;
+    };
+    let window = state.read(cx).window;
     let task = engine.runtime().spawn({
         let engine = engine.clone();
         async move { engine.grant_tun_privilege().await }
     });
     cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
         let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
+        let _prompt = prompt;
         cx.update(|cx| match result {
             Ok(()) => after_grant(apply, &engine),
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -459,7 +464,7 @@ fn grant_core_privilege(apply: Option<fn(&mut Settings)>, cx: &mut App) {
                 if e.downcast_ref::<boxpilot_core::sys::GrantError>()
                     == Some(&boxpilot_core::sys::GrantError::PasswordRequired) =>
             {
-                sudo_prompt::open(apply, cx)
+                sudo_prompt::open(apply, _prompt, cx)
             }
             Err(e) => {
                 if let Some(handle) = window {

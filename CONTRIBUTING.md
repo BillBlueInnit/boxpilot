@@ -37,7 +37,7 @@ cargo run --locked -p boxpilot-core --example engine_smoke -- "$SING_BOX" "$work
 cargo run --locked -p boxpilot-core --example engine_smoke -- "$SING_BOX" "$work/china" cn
 ```
 
-For changes to OS integration, the [live proxy workflow](.github/workflows/live.yml) runs the `platform_live` example in `sysproxy` and `tun` modes on native runners. These tests change OS proxy or DNS settings and exercise platform privileges. Use an isolated desktop session or a disposable runner. The [main CI workflow](.github/workflows/ci.yml) also opens the UI with `--smoke-test`, installs the packaged macOS update, and checks the Linux packages.
+For changes to OS integration, the [live proxy workflow](.github/workflows/live.yml) runs the `platform_live` example in `sysproxy` and `tun` modes on native runners. These tests change OS proxy or DNS settings and exercise platform privileges. Use an isolated desktop session or a disposable runner. Push a `live/**` branch for CI and the live checks on relevant changes. The Linux live job installs the temporary udev rule and DNS unit, checks per-link DNS before and after a restart and records unexpected calls to resolvectl by the core. The [main CI workflow](.github/workflows/ci.yml) also opens the UI with `--smoke-test`, installs the packaged macOS update, and checks the Linux packages.
 
 ## Routing and material checks
 

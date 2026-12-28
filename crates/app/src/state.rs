@@ -100,6 +100,22 @@ impl TrafficTrend {
     }
 }
 
+/// Shared by the tray, dashboard and settings. Closing a prompt (including
+/// the sudo fallback) releases the last token and permits an explicit retry.
+#[derive(Default)]
+pub struct TunPrompt(std::sync::Weak<()>);
+
+impl TunPrompt {
+    pub fn begin(&mut self) -> Option<Arc<()>> {
+        if self.0.upgrade().is_some() {
+            return None;
+        }
+        let token = Arc::new(());
+        self.0 = Arc::downgrade(&token);
+        Some(token)
+    }
+}
+
 pub struct AppState {
     pub engine: Arc<Engine>,
     pub desktop: Arc<Desktop>,
@@ -113,6 +129,7 @@ pub struct AppState {
     last_relative_time_refresh: std::time::Instant,
     pub window: Option<AnyWindowHandle>,
     pub tray: Option<TrayHandle>,
+    pub tun_prompt: TunPrompt,
     pub language: Language,
     /// When jumping from Rules to Proxies, selects this group tab once.
     pub pending_proxy_group: Option<String>,
@@ -165,6 +182,7 @@ impl AppState {
             last_relative_time_refresh: std::time::Instant::now(),
             window: None,
             tray: None,
+            tun_prompt: TunPrompt::default(),
             language,
             pending_proxy_group: None,
         }
@@ -406,6 +424,15 @@ fn should_refresh(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn tun_grant_has_only_one_prompt_until_closed() {
+        let mut prompt = TunPrompt::default();
+        let first = prompt.begin().unwrap();
+        assert!(prompt.begin().is_none());
+        drop(first);
+        assert!(prompt.begin().is_some());
+    }
 
     #[test]
     fn motion_preference_survives_restart_and_defaults_for_existing_settings() {
