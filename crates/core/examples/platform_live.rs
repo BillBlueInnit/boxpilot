@@ -127,7 +127,7 @@ async fn check_tun_dns() -> bool {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     eprintln!("missing systemd-resolved settings for the BoxPilot TUN link");
-    false;
+    false
 }
 
 fn main() {
