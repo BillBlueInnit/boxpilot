@@ -9,10 +9,10 @@ Type=oneshot
 # Ignore stale events. Use the index for all writes so a replacement interface
 # cannot inherit them. resolved drops per-link settings when the link goes away.
 ExecCondition=/usr/bin/grep -Fxq -- %i /sys/class/net/BoxPilot/ifindex
-ExecStart=/usr/bin/resolvectl --no-ask-password dnsovertls %i no
-ExecStart=/usr/bin/resolvectl --no-ask-password dns %i 172.19.0.2
-ExecStart=/usr/bin/resolvectl --no-ask-password domain %i ~.
-ExecStart=/usr/bin/resolvectl --no-ask-password default-route %i yes
+ExecStart=/usr/bin/resolvectl dnsovertls %i no
+ExecStart=/usr/bin/resolvectl dns %i 172.19.0.2
+ExecStart=/usr/bin/resolvectl domain %i ~.
+ExecStart=/usr/bin/resolvectl default-route %i yes
 Restart=on-failure
 RestartSec=300ms
 TimeoutStartSec=5s
