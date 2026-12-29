@@ -15,7 +15,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   TAG: v1.3.4
-  SOURCE_SHA: 40a16628e707e4eb0524ffecbf9d32ed19888fc5
+  SOURCE_SHA: 95ac700e6446a62b1d35c7e5d0a570b823b6ba4d
 
 jobs:
   verified:
