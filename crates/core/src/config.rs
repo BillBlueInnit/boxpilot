@@ -268,6 +268,21 @@ pub fn build_config(input: &BuildInput) -> BuiltConfig {
     build_config_with_countries(input, &HashMap::new())
 }
 
+// Both automatic picks and manual switches should only affect new connections.
+// This applies to every level of a nested selector chain, including service groups.
+fn selector(tag: &str, members: &[String], default: Option<&str>) -> Value {
+    let mut outbound = json!({
+        "type": "selector",
+        "tag": tag,
+        "outbounds": members,
+        "interrupt_exist_connections": false,
+    });
+    if let Some(default) = default {
+        outbound["default"] = json!(default);
+    }
+    outbound
+}
+
 pub(crate) fn build_config_with_countries(
     input: &BuildInput,
     countries: &HashMap<String, crate::geo::Country>,
@@ -320,12 +335,7 @@ pub(crate) fn build_config_with_countries(
         }
         if multi && !members.is_empty() {
             let gtag = tags.alloc(group.name);
-            group_outbounds.push(json!({
-                "type": "selector",
-                "tag": gtag,
-                "outbounds": members,
-                "interrupt_exist_connections": true,
-            }));
+            group_outbounds.push(selector(&gtag, &members, None));
             group_tags.push(gtag);
         }
     }
@@ -338,35 +348,17 @@ pub(crate) fn build_config_with_countries(
         proxy_members.extend(all_tags.iter().cloned());
     }
     proxy_members.push(TAG_DIRECT.into());
-    head.push(json!({
-        "type": "selector",
-        "tag": TAG_PROXY,
-        "outbounds": proxy_members,
-        "default": if all_tags.is_empty() { TAG_DIRECT } else { TAG_AUTO },
-        "interrupt_exist_connections": true,
-    }));
+    head.push(selector(TAG_PROXY, &proxy_members, Some(&proxy_members[0])));
     if !all_tags.is_empty() {
         // BoxPilot picks Auto's node through the Clash API (the engine's auto
         // loop), so changing how it picks or which region never touches the
         // config, and never restarts the core.
-        head.push(json!({
-            "type": "selector",
-            "tag": TAG_AUTO,
-            "outbounds": all_tags,
-            "default": all_tags[0],
-            "interrupt_exist_connections": false,
-        }));
+        head.push(selector(TAG_AUTO, &all_tags, Some(&all_tags[0])));
     }
     let probe = !all_tags.is_empty() && s.probe_port != 0;
     if probe {
         for slot in 0..PROBE_SLOTS {
-            head.push(json!({
-                "type": "selector",
-                "tag": probe_tag(slot),
-                "outbounds": all_tags,
-                "default": all_tags[0],
-                "interrupt_exist_connections": false,
-            }));
+            head.push(selector(&probe_tag(slot), &all_tags, Some(&all_tags[0])));
         }
     }
     head.extend(group_outbounds);
@@ -416,13 +408,7 @@ pub(crate) fn build_config_with_countries(
             };
             head.insert(
                 head.len() - 1 - outbounds_len,
-                json!({
-                    "type": "selector",
-                    "tag": gtag,
-                    "outbounds": members,
-                    "default": start,
-                    "interrupt_exist_connections": true,
-                }),
+                selector(&gtag, &members, Some(&start)),
             );
             custom_rule_groups.push((g.id.clone(), gtag.clone()));
             custom_group_targets.insert(key, Some(gtag));
@@ -518,13 +504,7 @@ pub(crate) fn build_config_with_countries(
                 };
                 head.insert(
                     head.len() - 1 - outbounds_len,
-                    json!({
-                        "type": "selector",
-                        "tag": gtag,
-                        "outbounds": members,
-                        "default": start,
-                        "interrupt_exist_connections": true,
-                    }),
+                    selector(&gtag, &members, Some(&start)),
                 );
                 rule.insert("outbound".into(), json!(gtag));
                 provider_groups.push((p.id.clone(), gtag));
@@ -662,7 +642,7 @@ pub(crate) fn build_config_with_countries(
                         "Route · {}",
                         r.label().chars().take(48).collect::<String>()
                     ));
-                    head.push(json!({"type":"selector","tag":tag,"outbounds":candidates,"default":candidates[0],"interrupt_exist_connections":false}));
+                    head.push(selector(&tag, &candidates, Some(&candidates[0])));
                     restricted_members.insert(tag.clone(), candidates);
                     priority_groups.push((r.id.clone(), tag.clone()));
                     Some(tag)
@@ -1365,6 +1345,18 @@ mod tests {
             .iter()
             .map(|o| o["tag"].as_str().unwrap())
             .collect();
+        for group in c["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["type"] == "selector")
+        {
+            assert_eq!(
+                group["interrupt_exist_connections"], false,
+                "{}",
+                group["tag"]
+            );
+        }
         assert_eq!(tags[0], "Proxy");
         assert!(tags.contains(&"Same"));
         assert!(tags.contains(&"Same (2)"));
@@ -1438,6 +1430,7 @@ vless://u@b.com:443#B",
         let obs = out.config["outbounds"].as_array().unwrap();
         let group = obs.iter().find(|o| o["tag"] == "Google").unwrap();
         assert_eq!(group["type"], "selector");
+        assert_eq!(group["interrupt_exist_connections"], false);
         assert_eq!(group["default"], "Proxy");
         assert_eq!(group["outbounds"], json!(["Proxy", "A", "B", "direct"]));
         // A direct rule-set's group starts on Direct.
@@ -1767,6 +1760,7 @@ DOMAIN-SUFFIX,paused.test,reject
         let obs = out.config["outbounds"].as_array().unwrap();
         let ai_sel = obs.iter().find(|o| o["tag"] == "My AI").unwrap();
         assert_eq!(ai_sel["type"], "selector");
+        assert_eq!(ai_sel["interrupt_exist_connections"], false);
         assert_eq!(
             ai_sel["outbounds"],
             json!(["Proxy", "US-1", "JP-1", "direct"])

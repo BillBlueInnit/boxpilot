@@ -64,7 +64,7 @@ The primary desktop instance imports UI fields from legacy `settings.json` into 
 
 1. The [converter](crates/core/src/convert/) parses share links, Clash subscriptions and sing-box JSON. Preserve supported nodes in a mixed subscription and report skipped entries. A subscription with no usable nodes produces an error.
 2. The [config builder](crates/core/src/config.rs) combines enabled nodes, settings and rules for the detected core version. Keep compatibility decisions here and use `CoreVersion::MIN_SUPPORTED` as the lower bound. The engine caches rule-sets and gives sing-box local files. Missing downloads can be retried after startup.
-3. The engine validates the desktop config with `sing-box check`, starts the child and waits for its controller to answer. Config changes are debounced so several edits can share a reload. Auto node selection should preserve established connections. Desktop crash recovery permits up to three restarts in ten minutes.
+3. The engine validates the desktop config with `sing-box check`, starts the child and waits for its controller to answer. Config changes are debounced so several edits can share a reload. Use the same selector builder for every group. Automatic and manual switches via the Clash API affect new connections only. Established streams keep their original outbound until closed. A full core restart still drops them. Desktop crash recovery permits up to three restarts in ten minutes.
 
 Country display uses the measured exit first, then a hint in the node name, then the server IP's GeoIP result. Relays can exit in a different country from their entry server. Recheck the exit when the node in use changes.
 

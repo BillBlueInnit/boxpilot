@@ -819,6 +819,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(group["outbounds"], serde_json::json!(["Private", "Extra"]));
+        assert_eq!(group["interrupt_exist_connections"], false);
         assert!(
             engine
                 .set_pool(
@@ -881,8 +882,61 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a local sing-box binary"]
     async fn live_routing_uses_only_permitted_loopback_egress() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::{TcpListener, TcpStream};
+
+        async fn headers(stream: &mut BufReader<TcpStream>) -> std::io::Result<String> {
+            let mut line = String::new();
+            let mut first = String::new();
+            loop {
+                line.clear();
+                if stream.read_line(&mut line).await? == 0 {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                if line.trim().is_empty() {
+                    return Ok(first);
+                }
+                if first.is_empty() {
+                    first.clone_from(&line);
+                }
+            }
+        }
+
+        // Each local HTTP proxy answers CONNECT itself and identifies the exit
+        // on every ping, so a buffered response cannot hide a dropped tunnel.
+        async fn serve(socket: TcpStream, label: &str) -> std::io::Result<()> {
+            let mut stream = BufReader::new(socket);
+            assert!(headers(&mut stream).await?.starts_with("CONNECT "));
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+            let mut line = String::new();
+            while stream.read_line(&mut line).await? != 0 {
+                stream
+                    .write_all(format!("{label} {line}").as_bytes())
+                    .await?;
+                line.clear();
+            }
+            Ok(())
+        }
+
+        async fn tunnel(port: u16, domain: &str) -> BufReader<TcpStream> {
+            let socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let mut stream = BufReader::new(socket);
+            let req = format!("CONNECT {domain}:443 HTTP/1.1\r\nHost: {domain}:443\r\n\r\n");
+            stream.write_all(req.as_bytes()).await.unwrap();
+            assert!(headers(&mut stream).await.unwrap().contains(" 200 "));
+            stream
+        }
+
+        async fn ping(stream: &mut BufReader<TcpStream>, expected: &str, msg: &str) {
+            stream
+                .write_all(format!("{msg}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut reply = String::new();
+            stream.read_line(&mut reply).await.unwrap();
+            assert_eq!(reply, format!("{expected} {msg}\n"));
+        }
+
         let root = tempfile::tempdir().unwrap();
         let (engine, _) =
             Engine::isolated(Handle::current(), Paths::at(root.path().into())).unwrap();
@@ -893,26 +947,19 @@ mod tests {
             s.auto_test_nodes = false;
         });
         let mut links = vec![];
-        let (tx, mut rx) = mpsc::unbounded_channel();
         for label in ["Private", "Shared", "Extra"] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             links.push(format!("http://{}#{label}", listener.local_addr().unwrap()));
-            let tx = tx.clone();
             tokio::spawn(async move {
-                while let Ok((mut socket, _)) = listener.accept().await {
-                    let mut buf = [0; 2048];
-                    if let Ok(n) = socket.read(&mut buf).await
-                        && n > 0
-                    {
-                        let _ = tx.send(label);
-                        let _=socket.write_all(b"HTTP/1.1 502 Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-                    }
+                while let Ok((socket, _)) = listener.accept().await {
+                    tokio::spawn(serve(socket, label));
                 }
             });
         }
         engine.add_local_nodes(&links.join("\n")).unwrap();
         exclusive(&engine);
         pooled(&engine);
+        engine.add_service_preset("ai").unwrap();
         let cfg = engine.preview_config();
         let path = engine.paths().config_file();
         std::fs::write(&path, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
@@ -933,25 +980,27 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(engine.api().version().await.is_ok());
-        for (domain, expected) in [
-            ("gemini.google.com", "Private"),
-            ("api.demo.test", "Extra"),
-            ("other.test", "Shared"),
-        ] {
-            let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .unwrap();
-            let req = format!(
-                "GET http://{domain}/ HTTP/1.1\r\nHost: {domain}\r\nConnection: close\r\n\r\n"
-            );
-            socket.write_all(req.as_bytes()).await.unwrap();
-            let actual = tokio::time::timeout(Duration::from_secs(6), rx.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            eprintln!("{domain} => {actual}");
-            assert_eq!(actual, expected);
-        }
+        tokio::time::timeout(Duration::from_secs(30), async {
+            for (domain, expected) in [
+                ("gemini.google.com", "Private"),
+                ("api.demo.test", "Extra"),
+                ("other.test", "Shared"),
+            ] {
+                ping(&mut tunnel(port, domain).await, expected, domain).await;
+            }
+
+            // Exercise the same Clash API call as the automatic picker.
+            let api = engine.api();
+            let domain = "api.anthropic.com";
+            api.select("AI Services", "Shared").await.unwrap();
+            let mut ongoing = tunnel(port, domain).await;
+            ping(&mut ongoing, "Shared", "before").await;
+            api.select("AI Services", "Extra").await.unwrap();
+            ping(&mut tunnel(port, domain).await, "Extra", "new").await;
+            ping(&mut ongoing, "Shared", "after").await;
+        })
+        .await
+        .expect("loopback proxy exchange timed out");
         child.kill().await.unwrap();
     }
 }
