@@ -43,6 +43,10 @@ sed -e "s/^pkgver=.*/pkgver=$version/" \
     -e "s/^pkgrel=.*/pkgrel=$rel/" \
     -e "s/^$array=.*/$array=('$sum')/" \
     "$recipe" >PKGBUILD
+if [ -f "$root/packaging/aur/$pkg.install" ]; then
+    cp "$root/packaging/aur/$pkg.install" "$pkg.install"
+    git add "$pkg.install"
+fi
 makepkg --printsrcinfo >.SRCINFO
 git add PKGBUILD .SRCINFO
 if git diff --cached --quiet; then

@@ -20,6 +20,7 @@ optdepends=(
   'sudo: TUN permission where no polkit agent is running'
 )
 conflicts=('boxpilot-bin')
+install=boxpilot.install
 # makepkg's LTO flags would reach the C parts of the -sys crates; Cargo
 # already optimises (thin LTO) and strips the release binary.
 options=('!lto' '!debug')

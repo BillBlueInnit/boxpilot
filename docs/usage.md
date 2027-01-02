@@ -195,7 +195,7 @@ Use **Groups & text** to drag text entries between groups or edit `CustomRule.li
   on the Proxies page) and that System proxy or TUN is on.
 - **"System proxy: …" error on macOS** — approve the password prompt; if there was none,
   check that your account is an administrator.
-- **Repeated Linux password prompts** — use the native package with the DNS service and sing-box 1.14 or newer. On systemd-resolved, DNS is set only for the BoxPilot link and expires when the link disappears. The existing core grant survives restarts and reboots. Portable installations without the service may still prompt.
+- **Repeated Linux password prompts** — use sing-box 1.14 or newer. The native package installs the DNS service and reloads it. A portable build asks once for the administrator password and installs the same service. On systemd-resolved, DNS is set only for the BoxPilot link and expires when the link disappears. The existing core grant survives restarts and reboots. If that one-time install is cancelled, native DNS may still prompt.
 - **TUN fails to start** — on Windows restart BoxPilot as administrator; on macOS turn TUN off and
   on again to get the password prompt.
 - **A rule-set shows an error** — the row says why; fix the source (or the edited file) and press

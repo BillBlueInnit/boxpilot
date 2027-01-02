@@ -28,6 +28,7 @@ trap 'rm -rf "$work"' EXIT
 sed -e "s/^pkgver=.*/pkgver=$version/" \
     -e "s|^source_x86_64=.*|source_x86_64=(\"$name\")|" \
     "$root/packaging/aur/boxpilot-bin/PKGBUILD" >"$work/PKGBUILD"
+cp "$root/packaging/aur/boxpilot-bin.install" "$work/boxpilot-bin.install"
 cp "$tarball" "$work/"
 # --nodeps: the runtime dependencies need not be installed to package.
 (cd "$work" && makepkg --force --skipchecksums --nodeps --noconfirm >/dev/null)

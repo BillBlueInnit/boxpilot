@@ -25,6 +25,7 @@ section = "net"
 priority = "optional"
 depends = "$auto, libvulkan1, libayatana-appindicator3-1 | libappindicator3-1"
 recommends = "mesa-vulkan-drivers, libcap2-bin, pkexec | policykit-1, sudo"
+maintainer-scripts = "../../packaging/linux/deb/"
 assets = [
     ["target/release/boxpilot", "usr/bin/", "755"],
     ["../../packaging/linux/boxpilot.desktop", "usr/share/applications/", "644"],
@@ -47,6 +48,8 @@ name = "boxpilot"
 summary = "A clean sing-box client with a built-in subscription converter"
 license = "MIT"
 url = "https://github.com/BillBlueInnit/boxpilot"
+post_install_script = "../../packaging/linux/rpm-scriptlet.sh"
+post_uninstall_script = "../../packaging/linux/rpm-scriptlet.sh"
 assets = [
     { source = "target/release/boxpilot", dest = "/usr/bin/boxpilot", mode = "755" },
     { source = "../../packaging/linux/boxpilot.desktop", dest = "/usr/share/applications/boxpilot.desktop", mode = "644" },

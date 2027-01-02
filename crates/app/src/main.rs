@@ -177,6 +177,10 @@ fn main() {
             });
         } else {
             engine.startup_with_login(autostart && !smoke_test);
+            #[cfg(target_os = "linux")]
+            if !smoke_test {
+                ui::ensure_tun_dns_hook(cx);
+            }
         }
         if preview && !smoke_test {
             state.update(cx, |s, cx| s.set_page(crate::state::Page::Rules, cx));

@@ -408,7 +408,7 @@ pub fn toggle_tun(enable: bool, cx: &mut App) {
     if engine.is_isolated() {
         return;
     }
-    if !enable || engine.tun_permitted() {
+    if !enable || (engine.tun_permitted() && !tun_dns_setup_needed()) {
         engine.update_settings(|s| s.tun_enabled = enable);
         return;
     }
@@ -417,6 +417,30 @@ pub fn toggle_tun(enable: bool, cx: &mut App) {
     } else {
         grant_core_privilege(Some(|s: &mut Settings| s.tun_enabled = true), cx);
     }
+}
+
+fn tun_dns_setup_needed() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        boxpilot_core::sys::tun_dns_hook_needed()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Portable Linux builds install the TUN DNS hook the first time TUN is used.
+/// Native packages already ship it. A cancelled prompt leaves TUN on native DNS.
+pub fn ensure_tun_dns_hook(cx: &mut App) {
+    if !tun_dns_setup_needed() {
+        return;
+    }
+    let engine = AppState::engine(cx);
+    if engine.is_isolated() || !engine.settings().tun_enabled {
+        return;
+    }
+    grant_core_privilege(None, cx);
 }
 
 pub fn toggle_run_as_admin(enable: bool, cx: &mut App) {

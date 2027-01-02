@@ -1204,6 +1204,121 @@ mod imp {
         })
     }
 
+    /// systemd-resolved hosts need the packaged (or once-installed) DNS hook
+    /// so TUN can take over link DNS without a polkit prompt per resolvectl call.
+    #[cfg(target_os = "linux")]
+    pub fn tun_dns_hook_needed() -> bool {
+        Path::new("/run/systemd/resolve/stub-resolv.conf").exists() && !tun_dns_hook_installed()
+    }
+
+    #[cfg(target_os = "linux")]
+    const TUN_DNS_RULE: &str = include_str!("../../../packaging/linux/90-boxpilot-tun.rules");
+    #[cfg(target_os = "linux")]
+    const TUN_DNS_UNIT: &str = include_str!("../../../packaging/linux/boxpilot-tun-dns@.service");
+
+    #[cfg(target_os = "linux")]
+    fn stage_tun_dns_hook() -> Result<tempfile::TempDir> {
+        let dir = tempfile::tempdir().context("stage the TUN DNS hook")?;
+        std::fs::write(dir.path().join("90-boxpilot-tun.rules"), TUN_DNS_RULE)?;
+        std::fs::write(dir.path().join("boxpilot-tun-dns@.service"), TUN_DNS_UNIT)?;
+        Ok(dir)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn tun_dns_hook_install_command(stage: &Path) -> Vec<String> {
+        let rule = stage.join("90-boxpilot-tun.rules");
+        let unit = stage.join("boxpilot-tun-dns@.service");
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "set -eu; install -d /etc/udev/rules.d /etc/systemd/system; install -m644 \"$1\" /etc/udev/rules.d/90-boxpilot-tun.rules; install -m644 \"$2\" /etc/systemd/system/boxpilot-tun-dns@.service; if command -v udevadm >/dev/null 2>&1; then udevadm control --reload-rules; fi; if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload; fi".into(),
+            "sh".into(),
+            rule.to_string_lossy().into_owned(),
+            unit.to_string_lossy().into_owned(),
+        ]
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_privileged(cmd: &[String]) -> Result<()> {
+        if is_elevated() {
+            let out = Command::new(&cmd[0])
+                .args(&cmd[1..])
+                .output()
+                .context("run the privileged TUN setup")?;
+            if out.status.success() {
+                return Ok(());
+            }
+            bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        if let Some(pkexec) = system_tool("pkexec") {
+            let out = Command::new(&pkexec)
+                .arg("--disable-internal-agent")
+                .args(cmd)
+                .output()
+                .context("run pkexec")?;
+            if out.status.success() {
+                return Ok(());
+            }
+            if out.status.code() == Some(126) {
+                bail!("the administrator prompt was cancelled");
+            }
+            let message = String::from_utf8_lossy(&out.stderr);
+            if out.status.code() != Some(127) {
+                bail!("pkexec: {}", message.trim());
+            }
+            log::warn!("pkexec: {}", message.trim());
+        }
+        let Some(sudo) = system_tool("sudo") else {
+            bail!("neither polkit (pkexec) nor sudo could ask for the administrator password");
+        };
+        let quiet = Command::new(sudo)
+            .arg("-n")
+            .arg("--")
+            .args(cmd)
+            .stdin(std::process::Stdio::null())
+            .output();
+        if quiet.is_ok_and(|o| o.status.success()) {
+            return Ok(());
+        }
+        bail!(GrantError::PasswordRequired)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_privileged_sudo(cmd: &[String], password: &str) -> Result<()> {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        let sudo = system_tool("sudo").ok_or_else(|| anyhow::anyhow!("sudo is not installed"))?;
+        let mut child = Command::new(sudo)
+            .args(["-S", "-p", "", "--"])
+            .args(cmd)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("run sudo")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(format!("{password}\n").as_bytes());
+        }
+        let out = child.wait_with_output().context("run sudo")?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let err = String::from_utf8_lossy(&out.stderr);
+        if err.contains("incorrect password")
+            || err.contains("Sorry, try again")
+            || err.contains("no password was provided")
+        {
+            bail!(GrantError::WrongPassword);
+        }
+        let err: Vec<&str> = err
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        bail!("sudo: {}", err.join(" "))
+    }
+
     /// TUN on Linux needs CAP_NET_ADMIN on the core binary, or a setuid-root core.
     #[cfg(not(target_os = "macos"))]
     pub fn core_tun_privileged(core: &Path) -> bool {
@@ -1309,96 +1424,195 @@ mod imp {
         )
     }
 
+    #[cfg(target_os = "linux")]
+    fn shell_quote(s: &str) -> String {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+
+    /// One privileged command that can grant the core and install the DNS hook.
+    #[cfg(target_os = "linux")]
+    fn linux_tun_setup_command(core: &Path, need_grant: bool, stage: Option<&Path>) -> Vec<String> {
+        match (need_grant, stage) {
+            (true, None) => grant_command(core),
+            (false, Some(stage)) => tun_dns_hook_install_command(stage),
+            (true, Some(stage)) => {
+                let grant = grant_command(core)
+                    .iter()
+                    .map(|a| shell_quote(a))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let hook = tun_dns_hook_install_command(stage);
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    format!(
+                        "set -eu; {grant}; exec {}",
+                        hook.iter()
+                            .map(|a| shell_quote(a))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ),
+                    "sh".into(),
+                ]
+            }
+            (false, None) => vec!["/bin/true".into()],
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_linux_tun_setup(core: &Path, need_grant: bool, result: Result<()>) -> Result<()> {
+        if need_grant && !(core_tun_privileged(core) || is_elevated()) {
+            return result.and_then(|()| bail!("the core still cannot create TUN interfaces"));
+        }
+        match result {
+            Ok(()) => {
+                if tun_dns_hook_needed() {
+                    log::warn!(
+                        "the TUN DNS service was not installed; native DNS may still prompt"
+                    );
+                }
+                Ok(())
+            }
+            Err(e)
+                if e.downcast_ref::<GrantError>() == Some(&GrantError::PasswordRequired)
+                    || e.downcast_ref::<GrantError>() == Some(&GrantError::WrongPassword)
+                    || format!("{e:#}").contains("cancelled") =>
+            {
+                Err(e)
+            }
+            Err(e) if !need_grant || core_tun_privileged(core) || is_elevated() => {
+                // Privilege is already in place. TUN can start with native DNS
+                // if the hook could not be written.
+                log::warn!("TUN DNS hook: {e:#}");
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// Asks for the administrator password through polkit. Without a polkit
     /// agent to ask (tiling window managers often run none), passwordless
     /// `sudo` is tried; failing that the error is [`GrantError::PasswordRequired`] and the
     /// caller asks for the password itself (see [`grant_tun_privilege_sudo`]).
+    /// On Linux this also installs the TUN DNS hook when systemd-resolved is
+    /// in use and the native package did not already provide it.
     #[cfg(not(target_os = "macos"))]
     pub fn grant_tun_privilege(core: &Path) -> Result<()> {
-        if core_tun_privileged(core) || is_elevated() {
+        let need_grant = !(core_tun_privileged(core) || is_elevated());
+        #[cfg(target_os = "linux")]
+        let need_hook = tun_dns_hook_needed();
+        #[cfg(not(target_os = "linux"))]
+        let need_hook = false;
+        if !need_grant && !need_hook {
             return Ok(());
         }
-        if nosuid_mount(core) {
+        if need_grant && nosuid_mount(core) {
             bail!(
                 "{} is on a filesystem mounted nosuid, where Linux ignores the TUN permission",
                 core.display()
             );
         }
-        let cmd = grant_command(core);
-        if let Some(pkexec) = system_tool("pkexec") {
-            let out = Command::new(&pkexec)
-                .arg("--disable-internal-agent")
+        #[cfg(target_os = "linux")]
+        {
+            let stage = need_hook.then(stage_tun_dns_hook).transpose()?;
+            let cmd =
+                linux_tun_setup_command(core, need_grant, stage.as_ref().map(|dir| dir.path()));
+            finish_linux_tun_setup(core, need_grant, run_privileged(&cmd))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let cmd = grant_command(core);
+            if let Some(pkexec) = system_tool("pkexec") {
+                let out = Command::new(&pkexec)
+                    .arg("--disable-internal-agent")
+                    .args(&cmd)
+                    .output()
+                    .context("run pkexec")?;
+                if out.status.success() {
+                    return Ok(());
+                }
+                // 126: the dialog was dismissed. 127 covers both "no agent" and
+                // "not authorized"; sudo may still work, so it gets a turn.
+                if out.status.code() == Some(126) {
+                    bail!("the administrator prompt was cancelled");
+                }
+                let message = String::from_utf8_lossy(&out.stderr);
+                // A failed privileged command (e.g. unsupported file capabilities)
+                // cannot be fixed by prompting for the same password through sudo.
+                if out.status.code() != Some(127) {
+                    bail!("pkexec: {}", message.trim());
+                }
+                log::warn!("pkexec: {}", message.trim());
+            }
+            let Some(sudo) = system_tool("sudo") else {
+                bail!("neither polkit (pkexec) nor sudo could ask for the administrator password");
+            };
+            let quiet = Command::new(sudo)
+                .arg("-n")
+                .arg("--")
                 .args(&cmd)
-                .output()
-                .context("run pkexec")?;
-            if out.status.success() {
+                .stdin(std::process::Stdio::null())
+                .output();
+            if quiet.is_ok_and(|o| o.status.success()) {
                 return Ok(());
             }
-            // 126: the dialog was dismissed. 127 covers both "no agent" and
-            // "not authorized"; sudo may still work, so it gets a turn.
-            if out.status.code() == Some(126) {
-                bail!("the administrator prompt was cancelled");
-            }
-            let message = String::from_utf8_lossy(&out.stderr);
-            // A failed privileged command (e.g. unsupported file capabilities)
-            // cannot be fixed by prompting for the same password through sudo.
-            if out.status.code() != Some(127) {
-                bail!("pkexec: {}", message.trim());
-            }
-            log::warn!("pkexec: {}", message.trim());
+            bail!(GrantError::PasswordRequired)
         }
-        let Some(sudo) = system_tool("sudo") else {
-            bail!("neither polkit (pkexec) nor sudo could ask for the administrator password");
-        };
-        let quiet = Command::new(sudo)
-            .arg("-n")
-            .arg("--")
-            .args(&cmd)
-            .stdin(std::process::Stdio::null())
-            .output();
-        if quiet.is_ok_and(|o| o.status.success()) {
-            return Ok(());
-        }
-        bail!(GrantError::PasswordRequired)
     }
 
     /// Runs the grant through `sudo` with the password the user typed.
     #[cfg(not(target_os = "macos"))]
     pub fn grant_tun_privilege_sudo(core: &Path, password: &str) -> Result<()> {
-        use std::io::Write as _;
-        use std::process::Stdio;
-        let sudo = system_tool("sudo").ok_or_else(|| anyhow::anyhow!("sudo is not installed"))?;
-        let mut child = Command::new(sudo)
-            // -S reads the password from stdin, -p '' drops the prompt.
-            .args(["-S", "-p", "", "--"])
-            .args(grant_command(core))
-            .env("LC_ALL", "C")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("run sudo")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            // Closed straight after, so a wrong password fails instead of waiting.
-            let _ = stdin.write_all(format!("{password}\n").as_bytes());
-        }
-        let out = child.wait_with_output().context("run sudo")?;
-        if out.status.success() {
-            return Ok(());
-        }
-        let err = String::from_utf8_lossy(&out.stderr);
-        if err.contains("incorrect password")
-            || err.contains("Sorry, try again")
-            || err.contains("no password was provided")
+        #[cfg(target_os = "linux")]
         {
-            bail!(GrantError::WrongPassword);
+            let need_grant = !(core_tun_privileged(core) || is_elevated());
+            let need_hook = tun_dns_hook_needed();
+            if !need_grant && !need_hook {
+                return Ok(());
+            }
+            let stage = need_hook.then(stage_tun_dns_hook).transpose()?;
+            let cmd =
+                linux_tun_setup_command(core, need_grant, stage.as_ref().map(|dir| dir.path()));
+            finish_linux_tun_setup(core, need_grant, run_privileged_sudo(&cmd, password))
         }
-        let err: Vec<&str> = err
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-        bail!("sudo: {}", err.join(" "))
+        #[cfg(not(target_os = "linux"))]
+        {
+            use std::io::Write as _;
+            use std::process::Stdio;
+            let sudo =
+                system_tool("sudo").ok_or_else(|| anyhow::anyhow!("sudo is not installed"))?;
+            let mut child = Command::new(sudo)
+                // -S reads the password from stdin, -p '' drops the prompt.
+                .args(["-S", "-p", "", "--"])
+                .args(grant_command(core))
+                .env("LC_ALL", "C")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .context("run sudo")?;
+            if let Some(mut stdin) = child.stdin.take() {
+                // Closed straight after, so a wrong password fails instead of waiting.
+                let _ = stdin.write_all(format!("{password}\n").as_bytes());
+            }
+            let out = child.wait_with_output().context("run sudo")?;
+            if out.status.success() {
+                return Ok(());
+            }
+            let err = String::from_utf8_lossy(&out.stderr);
+            if err.contains("incorrect password")
+                || err.contains("Sorry, try again")
+                || err.contains("no password was provided")
+            {
+                bail!(GrantError::WrongPassword);
+            }
+            let err: Vec<&str> = err
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            bail!("sudo: {}", err.join(" "))
+        }
     }
 
     // ------------------------------------------------------------ shared
@@ -1984,5 +2198,17 @@ mod tests {
             hint.ends_with(" /home/me/.config/BoxPilot/core/sing-box"),
             "{hint}"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tun_dns_hook_files_match_the_core() {
+        let rule = include_str!("../../../packaging/linux/90-boxpilot-tun.rules");
+        let unit = include_str!("../../../packaging/linux/boxpilot-tun-dns@.service");
+        assert!(rule.contains("KERNEL==\"BoxPilot\""));
+        assert!(rule.contains("boxpilot-tun-dns@"));
+        assert!(unit.contains(crate::config::TUN_DNS));
+        assert!(unit.contains("/sys/class/net/BoxPilot/"));
+        assert!(unit.contains("domain %i ~."));
     }
 }

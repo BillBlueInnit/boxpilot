@@ -68,7 +68,7 @@ The primary desktop instance imports UI fields from legacy `settings.json` into 
 
 Country display uses the measured exit first, then a hint in the node name, then the server IP's GeoIP result. Relays can exit in a different country from their entry server. Recheck the exit when the node in use changes.
 
-On Linux with sing-box 1.14 or newer, the native packages install a udev rule and a systemd oneshot service for the BoxPilot TUN link. The link index identifies each run. The service sets per-link DNS to the IPv4 TUN peer (which also answers AAAA queries) and routes all domains there. Removing the link removes those settings. Keep the peer address, interface name and explicit DNS route in sync with the package. On hosts running systemd-resolved without the hook, the desktop engine retains sing-box native DNS to avoid silently losing link DNS.
+On Linux with sing-box 1.14 or newer, the native packages install a udev rule and a systemd oneshot service for the BoxPilot TUN link, then reload udev and systemd. The link index identifies each run. The service sets per-link DNS to the IPv4 TUN peer (which also answers AAAA queries) and routes all domains there. Removing the link removes those settings. Keep the peer address, interface name and explicit DNS route in sync with the package. A portable build asks once for the administrator password and writes the same files under `/etc`. On hosts running systemd-resolved without the hook, the desktop engine retains sing-box native DNS to avoid silently losing link DNS.
 
 ## Persistence and recovery
 

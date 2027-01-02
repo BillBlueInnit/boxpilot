@@ -145,6 +145,11 @@ jobs:
           packaging/linux/build.sh tar deb rpm
           sudo apt-get install -y ./dist/boxpilot_*.deb
           dpkg -s boxpilot | grep -E '^(Version|Depends):'
+          test -f /usr/lib/udev/rules.d/90-boxpilot-tun.rules
+          test -f /usr/lib/systemd/system/boxpilot-tun-dns@.service
+          dpkg-deb -e ./dist/boxpilot_*.deb "$RUNNER_TEMP/deb-ctrl"
+          test -x "$RUNNER_TEMP/deb-ctrl/postinst"
+          test -x "$RUNNER_TEMP/deb-ctrl/postrm"
           mkdir -p "$RUNNER_TEMP/pkg-home/.config/BoxPilot"
           HOME="$RUNNER_TEMP/pkg-home" XDG_CONFIG_HOME="$RUNNER_TEMP/pkg-home/.config" \
             xvfb-run -a -s "-screen 0 1280x800x24" /usr/bin/boxpilot --smoke-test

@@ -22,6 +22,7 @@ optdepends=(
 provides=("$_pkgname")
 conflicts=("$_pkgname")
 options=('!strip' '!debug')
+install=boxpilot-bin.install
 source_x86_64=("$url/releases/download/v$pkgver/BoxPilot-$pkgver-linux-x64.tar.gz")
 sha256sums_x86_64=('SKIP')
 
